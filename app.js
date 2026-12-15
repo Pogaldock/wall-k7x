@@ -1,0 +1,181 @@
+// Wall (phone): Are.na + Flickr (via Openverse) in one scrolling wall.
+// Tap = keep (queued, synced to the private library repo). x = hide for good. Kept/hidden never show again.
+const $ = id => document.getElementById(id);
+const LS = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+let kept = LS.get("kept", []);            // [{img, page, src, credit, q, t}]  (all ever kept on this phone)
+let queue = LS.get("queue", []);          // kept but not yet synced
+let hidden = new Set(LS.get("hidden", []));
+let known = new Set(LS.get("known", []));  // image URLs already in the library (from the laptop + earlier syncs)
+const keptSet = new Set(kept.map(k => k.img));
+const seenNow = new Set();
+const toast = t => { const d = $("toast"); d.textContent = t; d.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => d.style.display = "none", 1500); };
+// same picture at a different size = same key (query params, Flickr size suffixes like _b/_m/_o, Are.na resize wrappers)
+const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(staticflickr\.com\/.*?\/\d+_[0-9a-f]+)(_[a-z0-9])?\.(jpe?g|png|gif)$/i, "$1").replace(/^.*?\/(\d+)\/original_/, "arena/$1/original_");
+
+// ---------- sources ----------
+const S = {
+  arena: { label: "Are.na", page: {}, async fetch(q, p) {
+    const r = await fetch(`https://api.are.na/v2/search?per=30&page=${p}&q=${encodeURIComponent(q)}`);
+    if (!r.ok) throw new Error("Are.na " + r.status);
+    const j = await r.json();
+    if (p === 1) suggestChannels(j.channels || []);
+    return (j.blocks || []).filter(b => b.image).map(b => ({ thumb: b.image.display.url, img: b.image.original.url,
+      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "" }));
+  }},
+  flickr: { label: "Flickr", page: {}, async fetch(q, p) {
+    const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=30&page=${p}&q=${encodeURIComponent(q)}`);
+    if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
+    if (!r.ok) throw new Error("Flickr " + r.status);
+    const j = await r.json();
+    return (j.results || []).map(x => ({ thumb: x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : "") }));
+  }}
+};
+
+// ---------- suggestions ----------
+let chipsQ = [];
+function renderChips(list) {
+  const c = $("chips"); const active = currentQueries();
+  c.innerHTML = "";
+  for (const s of list) {
+    const b = document.createElement("button"); b.className = "chip" + (s.ar ? " ar" : "") + (active.includes(s.w) ? " on" : "");
+    b.textContent = s.w;
+    b.onclick = () => { const qs = currentQueries(); if (!qs.includes(s.w)) { qs.push(s.w); $("q").value = qs.join(", "); } b.classList.add("on"); search(); };
+    c.appendChild(b);
+  }
+}
+let sugg = [];
+async function suggestWords(word) {
+  try {
+    const [ml, trg] = await Promise.all([
+      fetch(`https://api.datamuse.com/words?ml=${encodeURIComponent(word)}&max=14`).then(r => r.json()),
+      fetch(`https://api.datamuse.com/words?rel_trg=${encodeURIComponent(word)}&max=8`).then(r => r.json())
+    ]);
+    const words = [...ml, ...trg].map(x => x.word).filter(w => w !== word);
+    sugg = [...sugg.filter(s => s.ar), ...[...new Set(words)].map(w => ({ w }))];
+    renderChips(sugg);
+  } catch (e) {}
+}
+function suggestChannels(chs) {
+  const names = chs.map(c => (c.title || "").toLowerCase().trim()).filter(t => t && t.length < 32);
+  sugg = [...[...new Set(names)].slice(0, 8).map(w => ({ w, ar: true })), ...sugg.filter(s => !s.ar)];
+  renderChips(sugg);
+}
+
+// ---------- wall ----------
+let cols = [], pending = [], loading = false, runId = 0, exhausted = {};
+const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+function resetWall() {
+  const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
+  const n = innerWidth < 500 ? 2 : Math.floor(innerWidth / 260);
+  cols = Array.from({ length: n }, () => { const c = document.createElement("div"); c.className = "col"; w.appendChild(c); return c; });
+}
+const shortest = () => cols.reduce((a, c) => c.offsetHeight < a.offsetHeight ? c : a, cols[0]);
+function card(it) {
+  const d = document.createElement("div"); d.className = "it";
+  const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
+  im.onerror = () => { if (im.src !== it.img) im.src = it.img; else d.remove(); };
+  const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
+  x.onclick = e => { e.stopPropagation(); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
+  const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
+  d.append(im, x, s);
+  d.onclick = () => {
+    if (d.classList.contains("kept")) {                      // second tap: un-keep (only if not synced yet)
+      const i = queue.findIndex(k => k.img === it.img);
+      if (i >= 0) { queue.splice(i, 1); kept = kept.filter(k => k.img !== it.img); keptSet.delete(it.img); save(); d.classList.remove("kept"); toast("removed"); }
+      else toast("already in the library");
+      return;
+    }
+    const rec = { img: it.img, page: it.page, src: it.src, credit: it.credit, q: currentQueries().join(", "), t: new Date().toISOString() };
+    kept.push(rec); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
+    if (queue.length >= 20) sync(true);
+  };
+  return d;
+}
+function save() { LS.set("kept", kept); LS.set("queue", queue); $("kept").textContent = `${kept.length} kept · ${queue.length} to sync`; }
+function add(items) {
+  for (const it of items) {
+    const k = key(it.img);
+    if (seenNow.has(k) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
+    seenNow.add(k); pending.push(it);
+  }
+}
+// sources take turns so the wall stays mixed; items only ever append under the shortest column
+function drain() {
+  if (!pending.length) return;
+  for (let i = 0; i < 4 && pending.length; i++) shortest().appendChild(card(pending.shift()));
+}
+setInterval(drain, 90);
+
+async function loadMore() {
+  if (loading) return; loading = true;
+  const my = runId, qs = currentQueries(); let errs = [];
+  const batches = [];
+  for (const q of qs) for (const [k, s] of Object.entries(S)) {
+    const id = k + "|" + q; if (exhausted[id]) continue;
+    const p = (s.page[q] || 0) + 1; s.page[q] = p;
+    batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; }).catch(e => { errs.push(e.message); return []; }));
+  }
+  const res = await Promise.all(batches);
+  if (my !== runId) { loading = false; return; }
+  // interleave: one from each batch in turn
+  const mixed = []; let any = true;
+  for (let i = 0; any; i++) { any = false; for (const b of res) if (b[i]) { mixed.push(b[i]); any = true; } }
+  add(mixed);
+  $("status").textContent = errs.length ? errs[0] : `${seenNow.size} images`;
+  $("more").textContent = batches.length ? "scroll for more" : "that's everything for these words";
+  loading = false;
+}
+function search() {
+  const qs = currentQueries(); if (!qs.length) return;
+  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {};
+  LS.set("lastQ", $("q").value);
+  resetWall(); loadMore();
+  suggestWords(qs[qs.length - 1]);
+  $("q").blur();
+}
+// infinite scroll: fetch the next page of every keyword when you get near the bottom
+addEventListener("scroll", () => { if (innerHeight + scrollY > document.body.offsetHeight - 1800 && pending.length < 10) loadMore(); }, { passive: true });
+
+// ---------- library sync (private GitHub repo) ----------
+const gh = (path, opt = {}) => fetch(`https://api.github.com/repos/${LS.get("repo", "Pogaldock/clip-fetch")}/${path}`,
+  { ...opt, headers: { Authorization: "Bearer " + LS.get("tok", ""), Accept: "application/vnd.github+json", ...(opt.headers || {}) } });
+const b64 = s => btoa(unescape(encodeURIComponent(s)));
+async function sync(quiet) {
+  if (!queue.length) { if (!quiet) toast("nothing to sync"); return; }
+  if (!LS.get("tok", "")) { if (!quiet) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first"; } return; }
+  const batch = queue.slice();
+  const name = `phone-picks/inbox/${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  try {
+    const r = await gh(`contents/${name}`, { method: "PUT", body: JSON.stringify({ message: `phone picks: ${batch.length}`, content: b64(JSON.stringify(batch, null, 1)) }) });
+    if (!r.ok) throw new Error("GitHub " + r.status);
+    queue = queue.slice(batch.length); for (const b of batch) known.add(key(b.img)); LS.set("known", [...known]); save();
+    toast(`synced ${batch.length}`); $("setmsg").textContent = `synced ${batch.length} to the library`;
+  } catch (e) { if (!quiet) toast("sync failed: " + e.message); $("setmsg").textContent = "sync failed: " + e.message; }
+}
+// pull the list of images the library already has (laptop picks + all syncs), so they never show up again
+async function pullKnown() {
+  if (!LS.get("tok", "")) return;
+  try {
+    const r = await gh("contents/phone-picks/known.json", { headers: { Accept: "application/vnd.github.raw+json" } });
+    if (!r.ok) return;
+    const raw = await r.json(); const list = Array.isArray(raw) ? raw : (raw.value || []); for (const u of list) known.add(key(u)); LS.set("known", [...known]);
+  } catch (e) {}
+}
+
+// ---------- ui ----------
+$("go").onclick = search;
+$("q").onkeydown = e => { if (e.key === "Enter") search(); };
+let typeT; $("q").oninput = () => { clearTimeout(typeT); const w = currentQueries().pop(); if (w && w.length > 2) typeT = setTimeout(() => suggestWords(w), 400); };
+$("gear").onclick = () => { $("tok").value = LS.get("tok", ""); $("repo").value = LS.get("repo", "Pogaldock/clip-fetch"); $("nhid").textContent = hidden.size; $("set").classList.add("on"); };
+$("close").onclick = () => $("set").classList.remove("on");
+$("save").onclick = () => { LS.set("tok", $("tok").value.trim()); LS.set("repo", $("repo").value.trim()); $("setmsg").textContent = "saved"; pullKnown(); };
+$("sync").onclick = () => sync(false);
+$("unhide").onclick = () => { hidden.clear(); LS.set("hidden", []); $("nhid").textContent = 0; };
+addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sync(true); });   // sync when you leave the app
+save(); pullKnown();
+$("q").value = LS.get("lastQ", "");
+if ($("q").value) search();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<title>Wall</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#0b0b0b;color:#fff;font:15px system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:#000;border-bottom:2px solid #00ff00;padding:8px 8px 6px;padding-top:max(8px,env(safe-area-inset-top))}
+.row{display:flex;gap:6px;align-items:center}
+input{flex:1;min-width:0;padding:11px 10px;background:#141414;border:1px solid #333;color:#fff;font:16px system-ui;border-radius:0}
+button{padding:11px 12px;background:#141414;color:#fff;border:1px solid #333;font:700 14px system-ui;border-radius:0}
+button.go{background:#00ff00;color:#000;border:0}
+#chips{display:flex;gap:6px;overflow-x:auto;padding:7px 0 2px;scrollbar-width:none}
+#chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:6px 10px;border:1px solid #2f2f2f;background:#111;color:#cfc;font:13px system-ui;white-space:nowrap}
+.chip.on{background:#00ff00;color:#000;border-color:#00ff00}
+.chip.ar{color:#ffd27a}
+#bar{display:flex;justify-content:space-between;font:12px system-ui;color:#9f9;padding-top:4px}
+#wall{display:flex;gap:6px;padding:6px;align-items:flex-start}
+.col{flex:1;min-width:0}
+.it{position:relative;margin:0 0 6px;background:#151515}
+.it img{width:100%;display:block;min-height:120px}
+.it .x{position:absolute;right:0;top:0;width:38px;height:38px;border:0;background:#000a;color:#fff;font:700 18px system-ui;padding:0}
+.it .s{position:absolute;left:4px;bottom:4px;font:600 10px system-ui;background:#000a;padding:2px 5px;color:#ddd;max-width:80%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.it.kept{outline:4px solid #00ff00;outline-offset:-4px}
+.it.kept::after{content:"kept";position:absolute;left:4px;top:4px;padding:2px 6px;background:#00ff00;color:#000;font:800 11px system-ui}
+#more{padding:24px;text-align:center;color:#777}
+#set{display:none;position:fixed;inset:0;z-index:9;background:#000e;padding:20px;padding-top:max(20px,env(safe-area-inset-top))}
+#set.on{display:block}
+#set label{display:block;margin:14px 0 6px;color:#aaa;font-size:13px}
+#set input{width:100%}
+#toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#00ff00;color:#000;font:700 14px system-ui;padding:9px 14px;display:none;z-index:10}
+</style></head><body>
+<header>
+  <div class="row"><input id="q" placeholder="keywords, comma separated" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button><button id="gear" aria-label="settings">⚙</button></div>
+  <div id="chips"></div>
+  <div id="bar"><span id="status">type a word, tap suggestions to add them</span><span id="kept"></span></div>
+</header>
+<div id="wall"></div>
+<div id="more"></div>
+<div id="set">
+  <h3 style="margin:0">Settings</h3>
+  <label>GitHub key (fine-grained, write access to one private repo only). Stays on this phone.</label>
+  <input id="tok" type="password" autocomplete="off">
+  <label>Library repo</label>
+  <input id="repo" value="Pogaldock/clip-fetch">
+  <label>Images per tap of sync</label>
+  <p style="color:#aaa;font-size:13px;margin:6px 0">Kept images queue on the phone and go to the library when you tap Sync (or every 20 automatically).</p>
+  <div class="row" style="margin-top:16px"><button class="go" id="save">Save</button><button id="sync">Sync now</button><button id="close">Close</button></div>
+  <p id="setmsg" style="color:#9f9;font-size:13px"></p>
+  <p style="color:#666;font-size:12px;margin-top:30px">Hidden images: <span id="nhid"></span> · <button id="unhide" style="padding:4px 8px;font-size:12px">clear hidden</button></p>
+</div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body></html>
