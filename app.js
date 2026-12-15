@@ -35,7 +35,7 @@ const S = {
     // thumbnails straight from Flickr (small "_n" size) are much faster than the archive's thumbnail server
     const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
     return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : ""),
-      title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) }));
+      ov: x.id, title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) }));
   }}
 };
 
@@ -99,7 +99,7 @@ function card(it) {
       else toast("already in the library");
       return;
     }
-    const rec = { img: it.img, thumb: it.thumb, page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
+    const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
       tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
     if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); });
     kept.push({ img: rec.img }); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
