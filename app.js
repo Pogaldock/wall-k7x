@@ -73,11 +73,19 @@ function renderChips() {
     c.appendChild(m);
   }
 }
-const junkTag = t => t.length < 3 || t.length > 28 || /^\d+$|^(canon|nikon|sony|fuji|eos|iphone|explore|flickr|photo|photography|image|uploaded|geotagged|\d+mm|f\d)/i.test(t);
+const junkTag = t => t.length < 3 || t.length > 28 || /\d/.test(t) && /[a-z]/.test(t) && !/\d0s$/.test(t) || /^\d+$/.test(t) ||
+  /^(canon|nikon|sony|fuji|fujifilm|eos|iphone|explore|flickr|photo|photography|image|uploaded|geotagged|april|may|june|july|august|september|october|november|december|january|february|march)$/i.test(t);
+// a tag only counts if at least two different photographers used it (drops place names, camera codes, personal tags)
+let tagPeople = new Map();
 function learnTags(items) {
-  for (const it of items) for (const t of (it.tags || [])) {
-    const k = t.toLowerCase().trim(); if (junkTag(k)) continue;
-    flickrTags.set(k, (flickrTags.get(k) || 0) + 1);
+  for (const it of items) {
+    const who = (it.credit || "").split(" · ")[0];
+    for (const t of new Set((it.tags || []).map(x => x.toLowerCase().trim()))) {
+      if (junkTag(t)) continue;
+      if (!tagPeople.has(t)) tagPeople.set(t, new Set());
+      tagPeople.get(t).add(who);
+      flickrTags.set(t, tagPeople.get(t).size);
+    }
   }
   renderChips();
 }
@@ -158,7 +166,7 @@ async function loadMore() {
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
-  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {}; flickrTags = new Map(); arenaBoards = [];
+  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {}; flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
   LS.set("lastQ", $("q").value);
   resetWall(); loadMore();
   $("q").blur();
