@@ -100,7 +100,7 @@ let cols = [], pending = [], loading = false, runId = 0, exhausted = {};
 const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 function resetWall() {
   const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
-  const n = innerWidth < 500 ? 2 : Math.floor(innerWidth / 260);
+  const n = innerWidth < 500 ? 3 : Math.max(4, Math.floor(innerWidth / 200));   // 3 columns on a phone
   cols = Array.from({ length: n }, () => { const c = document.createElement("div"); c.className = "col"; w.appendChild(c); return c; });
 }
 const shortest = () => cols.reduce((a, c) => c.offsetHeight < a.offsetHeight ? c : a, cols[0]);
