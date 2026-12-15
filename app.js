@@ -26,7 +26,8 @@ const S = {
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "" }));
   }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
-    const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=30&page=${p}&q=${encodeURIComponent(q)}`);
+    const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
+    if (r.status === 401) throw new Error("Flickr: asked for too many at once");
     if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
     if (!r.ok) throw new Error("Flickr " + r.status);
     const j = await r.json();
@@ -98,8 +99,10 @@ function save() { LS.set("kept", kept); LS.set("queue", queue); $("kept").textCo
 function add(items) {
   for (const it of items) {
     const k = key(it.img);
-    if (seenNow.has(k) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
-    seenNow.add(k); pending.push(it);
+    // the same page saved many times on Are.na = same picture: allow one image per source page
+    const pk = it.page && !/are\.na\/block\//.test(it.page) ? "page:" + it.page.replace(/[?#].*$/, "").replace(/\/$/, "") : null;
+    if (seenNow.has(k) || (pk && seenNow.has(pk)) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
+    seenNow.add(k); if (pk) seenNow.add(pk); pending.push(it);
   }
 }
 // sources take turns so the wall stays mixed; items only ever append under the shortest column
