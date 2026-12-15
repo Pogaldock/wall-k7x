@@ -48,7 +48,7 @@ async function boardsFor(id) {
 // ---------- keywords + suggestions ----------
 // Active words: green, tap to switch off. Suggestions: tags photographers put on the Flickr photos you're looking at
 // (most common first) and names of Are.na boards that match (yellow). Tap a suggestion to add it; the wall reloads.
-let flickrTags = new Map(), arenaBoards = [];
+let flickrTags = new Map(), arenaBoards = [], keptLabels = new Map();   // keptLabels: labels of images kept this session (not stored)
 function setQueries(qs) { $("q").value = qs.join(", "); renderChips(); search(); }
 function renderChips() {
   const qs = currentQueries();
@@ -59,21 +59,24 @@ function renderChips() {
     a.appendChild(b);
   }
   const c = $("chips"); c.innerHTML = "";
-  const tags = [...flickrTags.entries()].filter(([t, n]) => n >= 2 && !qs.includes(t)).sort((x, y) => y[1] - x[1]).slice(0, 24).map(([t]) => ({ w: t }));
-  const boards = arenaBoards.filter(t => !qs.includes(t)).slice(0, 10).map(w => ({ w, ar: true }));
-  const list = []; for (let i = 0; i < Math.max(tags.length, boards.length); i++) { if (tags[i]) list.push(tags[i]); if (i % 2 === 0 && boards[i / 2]) list.push(boards[i / 2]); }
+  const liked = [...keptLabels.entries()].filter(([t]) => !qs.includes(t)).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([t]) => ({ w: t, kept: true }));
+  const likedSet = new Set(liked.map(x => x.w));
+  const tags = [...flickrTags.entries()].filter(([t]) => !likedSet.has(t)).filter(([t, n]) => n >= 2 && !qs.includes(t)).sort((x, y) => y[1] - x[1]).slice(0, 24).map(([t]) => ({ w: t }));
+  const boards = arenaBoards.filter(t => !qs.includes(t) && !likedSet.has(t)).slice(0, 10).map(w => ({ w, ar: true }));
+  const list = [...liked]; for (let i = 0; i < Math.max(tags.length, boards.length); i++) { if (tags[i]) list.push(tags[i]); if (i % 2 === 0 && boards[i / 2]) list.push(boards[i / 2]); }
   for (const s of list) {
-    const b = document.createElement("button"); b.className = "chip" + (s.ar ? " ar" : ""); b.textContent = s.w;
+    const b = document.createElement("button"); b.className = "chip" + (s.ar ? " ar" : "") + (s.kept ? " liked" : ""); b.textContent = (s.kept ? "★ " : "") + s.w;
     b.onclick = () => setQueries([...currentQueries(), s.w]);
     c.appendChild(b);
   }
-  if (list.length > 8) {
+  if (list.length > 8) {   // "more" opens the rest
     const m = document.createElement("button"); m.className = "chip more"; m.textContent = c.classList.contains("open") ? "less" : "more ▾";
     m.onclick = () => { c.classList.toggle("open"); renderChips(); };
     c.appendChild(m);
   }
 }
-const junkTag = t => t.length < 3 || t.length > 28 || /\d/.test(t) && /[a-z]/.test(t) && !/\d0s$/.test(t) || /^\d+$/.test(t) ||
+const FILLER = /^(art|arts|design|photo|photos|picture|pictures|image|images|inspo|inspiration|inspirations|aesthetic|aesthetics|random|stuff|misc|things|moodboard|mood|references?|refs?|saved|untitled|my channel|channel|collection|favorites?|favourites?|likes?|cool|nice|good|interesting|visual|visuals|color|colour|black and white|bw|b&w|blackandwhite|vsco|instagram|tumblr|pinterest|art and design|graphic|graphics|graphic design|photography|web|internet|new|old|other|general|archive|archives|research|ideas|idea|project|projects|work|portfolio|personal|me|mine|blog|test)$/i;
+const junkTag = t => FILLER.test(t) || t.length < 3 || t.length > 28 || /\d/.test(t) && /[a-z]/.test(t) && !/\d0s$/.test(t) || /^\d+$/.test(t) ||
   /^(canon|nikon|sony|fuji|fujifilm|eos|iphone|explore|flickr|photo|photography|image|uploaded|geotagged|april|may|june|july|august|september|october|november|december|january|february|march)$/i.test(t);
 // a tag only counts if at least two different photographers used it (drops place names, camera codes, personal tags)
 let tagPeople = new Map();
@@ -89,8 +92,13 @@ function learnTags(items) {
   }
   renderChips();
 }
+// labels of what you keep count most: they describe what you actually liked, not just what you typed
+function learnKept(labels) {
+  for (const l of labels) { const k = String(l).toLowerCase().trim(); if (!k || junkTag(k) || !/[a-z]{3}/.test(k)) continue; keptLabels.set(k, (keptLabels.get(k) || 0) + 1); }
+  renderChips();
+}
 function suggestChannels(chs) {
-  const names = chs.map(c => (c.title || "").toLowerCase().trim()).filter(t => t && t.length < 32);
+  const names = chs.map(c => (c.title || "").toLowerCase().trim()).filter(t => t && t.length >= 3 && t.length < 32 && /[a-z]{3}/.test(t) && !FILLER.test(t));
   arenaBoards = [...new Set([...names, ...arenaBoards])].slice(0, 20);
   renderChips();
 }
@@ -121,7 +129,8 @@ function card(it) {
     }
     const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
       tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
-    if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); });
+    learnKept(it.tags || []);
+    if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); learnKept(bs); });
     kept.push({ img: rec.img }); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
     if (queue.length >= 20) sync(true);
   };
