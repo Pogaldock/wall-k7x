@@ -17,14 +17,26 @@ const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(st
 
 // ---------- sources ----------
 const S = {
-  arena: { label: "Are.na", page: {}, async fetch(q, p) {
-    const r = await fetch(`https://api.are.na/v2/search?per=30&page=${p}&q=${encodeURIComponent(q)}`);
+  // Are.na: its search no longer returns images to anonymous visitors, only boards. So: find the boards that match,
+  // then show their images (hand-curated), one board per page of scrolling. The board's name becomes a label.
+  arena: { label: "Are.na", page: {}, boards: {}, async fetch(q, p) {
+    if (!this.boards[q]) {
+      const r = await fetch(`https://api.are.na/v2/search?per=20&q=${encodeURIComponent(q)}`);
+      if (!r.ok) throw new Error("Are.na " + r.status);
+      const j = await r.json();
+      suggestChannels(j.channels || []);
+      this.boards[q] = (j.channels || []).filter(c => c.length >= 6 && !FILLER.test((c.title || "").toLowerCase().trim()))
+        .sort((a, b) => b.length - a.length).slice(0, 12);
+    }
+    const bs = this.boards[q]; if (!bs.length) return [];
+    const ch = bs[(p - 1) % bs.length], pg = Math.floor((p - 1) / bs.length) + 1;
+    const r = await fetch(`https://api.are.na/v2/channels/${ch.slug}/contents?per=30&page=${pg}`);
     if (!r.ok) throw new Error("Are.na " + r.status);
     const j = await r.json();
-    if (p === 1) suggestChannels(j.channels || []);
-    return (j.blocks || []).filter(b => b.image).map(b => ({ thumb: b.image.display.url, img: b.image.original.url,
+    const title = (ch.title || "").trim();
+    return (j.contents || []).filter(b => b.image).map(b => ({ thumb: b.image.display.url, img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
-      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: [] }));
+      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
     const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
@@ -176,7 +188,7 @@ async function loadMore() {
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
-  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {}; flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
+  runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
   LS.set("lastQ", $("q").value);
   resetWall(); loadMore();
   $("q").blur();
