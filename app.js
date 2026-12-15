@@ -45,34 +45,46 @@ async function boardsFor(id) {
   catch (e) { return []; }
 }
 
-// ---------- suggestions ----------
-let chipsQ = [];
-function renderChips(list) {
-  const c = $("chips"); const active = currentQueries();
-  c.innerHTML = "";
+// ---------- keywords + suggestions ----------
+// Active words: green, tap to switch off. Suggestions: tags photographers put on the Flickr photos you're looking at
+// (most common first) and names of Are.na boards that match (yellow). Tap a suggestion to add it; the wall reloads.
+let flickrTags = new Map(), arenaBoards = [];
+function setQueries(qs) { $("q").value = qs.join(", "); renderChips(); search(); }
+function renderChips() {
+  const qs = currentQueries();
+  const a = $("active"); a.innerHTML = "";
+  for (const w of qs) {
+    const b = document.createElement("button"); b.className = "chip on"; b.textContent = w;
+    b.onclick = () => setQueries(currentQueries().filter(x => x !== w));
+    a.appendChild(b);
+  }
+  const c = $("chips"); c.innerHTML = "";
+  const tags = [...flickrTags.entries()].filter(([t, n]) => n >= 2 && !qs.includes(t)).sort((x, y) => y[1] - x[1]).slice(0, 24).map(([t]) => ({ w: t }));
+  const boards = arenaBoards.filter(t => !qs.includes(t)).slice(0, 10).map(w => ({ w, ar: true }));
+  const list = []; for (let i = 0; i < Math.max(tags.length, boards.length); i++) { if (tags[i]) list.push(tags[i]); if (i % 2 === 0 && boards[i / 2]) list.push(boards[i / 2]); }
   for (const s of list) {
-    const b = document.createElement("button"); b.className = "chip" + (s.ar ? " ar" : "") + (active.includes(s.w) ? " on" : "");
-    b.textContent = s.w;
-    b.onclick = () => { const qs = currentQueries(); if (!qs.includes(s.w)) { qs.push(s.w); $("q").value = qs.join(", "); } b.classList.add("on"); search(); };
+    const b = document.createElement("button"); b.className = "chip" + (s.ar ? " ar" : ""); b.textContent = s.w;
+    b.onclick = () => setQueries([...currentQueries(), s.w]);
     c.appendChild(b);
   }
+  if (list.length > 8) {
+    const m = document.createElement("button"); m.className = "chip more"; m.textContent = c.classList.contains("open") ? "less" : "more ▾";
+    m.onclick = () => { c.classList.toggle("open"); renderChips(); };
+    c.appendChild(m);
+  }
 }
-let sugg = [];
-async function suggestWords(word) {
-  try {
-    const [ml, trg] = await Promise.all([
-      fetch(`https://api.datamuse.com/words?ml=${encodeURIComponent(word)}&max=14`).then(r => r.json()),
-      fetch(`https://api.datamuse.com/words?rel_trg=${encodeURIComponent(word)}&max=8`).then(r => r.json())
-    ]);
-    const words = [...ml, ...trg].map(x => x.word).filter(w => w !== word);
-    sugg = [...sugg.filter(s => s.ar), ...[...new Set(words)].map(w => ({ w }))];
-    renderChips(sugg);
-  } catch (e) {}
+const junkTag = t => t.length < 3 || t.length > 28 || /^\d+$|^(canon|nikon|sony|fuji|eos|iphone|explore|flickr|photo|photography|image|uploaded|geotagged|\d+mm|f\d)/i.test(t);
+function learnTags(items) {
+  for (const it of items) for (const t of (it.tags || [])) {
+    const k = t.toLowerCase().trim(); if (junkTag(k)) continue;
+    flickrTags.set(k, (flickrTags.get(k) || 0) + 1);
+  }
+  renderChips();
 }
 function suggestChannels(chs) {
   const names = chs.map(c => (c.title || "").toLowerCase().trim()).filter(t => t && t.length < 32);
-  sugg = [...[...new Set(names)].slice(0, 8).map(w => ({ w, ar: true })), ...sugg.filter(s => !s.ar)];
-  renderChips(sugg);
+  arenaBoards = [...new Set([...names, ...arenaBoards])].slice(0, 20);
+  renderChips();
 }
 
 // ---------- wall ----------
@@ -138,6 +150,7 @@ async function loadMore() {
   // interleave: one from each batch in turn
   const mixed = []; let any = true;
   for (let i = 0; any; i++) { any = false; for (const b of res) if (b[i]) { mixed.push(b[i]); any = true; } }
+  learnTags(mixed.filter(x => x.src === "Flickr"));
   add(mixed);
   $("status").textContent = errs.length ? errs[0] : `${seenNow.size} images`;
   $("more").textContent = batches.length ? "scroll for more" : "that's everything for these words";
@@ -145,10 +158,9 @@ async function loadMore() {
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
-  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {};
+  runId++; exhausted = {}; for (const s of Object.values(S)) s.page = {}; flickrTags = new Map(); arenaBoards = [];
   LS.set("lastQ", $("q").value);
   resetWall(); loadMore();
-  suggestWords(qs[qs.length - 1]);
   $("q").blur();
 }
 // infinite scroll: fetch the next page of every keyword when you get near the bottom
@@ -181,9 +193,9 @@ async function pullKnown() {
 }
 
 // ---------- ui ----------
-$("go").onclick = search;
-$("q").onkeydown = e => { if (e.key === "Enter") search(); };
-let typeT; $("q").oninput = () => { clearTimeout(typeT); const w = currentQueries().pop(); if (w && w.length > 2) typeT = setTimeout(() => suggestWords(w), 400); };
+$("go").onclick = () => { renderChips(); search(); };
+$("q").onkeydown = e => { if (e.key === "Enter") { renderChips(); search(); } };
+
 $("gear").onclick = () => { $("tok").value = LS.get("tok", ""); $("repo").value = LS.get("repo", "Pogaldock/clip-fetch"); $("nhid").textContent = hidden.size; $("set").classList.add("on"); };
 $("close").onclick = () => $("set").classList.remove("on");
 $("save").onclick = () => { LS.set("tok", $("tok").value.trim()); LS.set("repo", $("repo").value.trim()); $("setmsg").textContent = "saved"; pullKnown(); };
@@ -192,5 +204,5 @@ $("unhide").onclick = () => { hidden.clear(); LS.set("hidden", []); $("nhid").te
 addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sync(true); });   // sync when you leave the app
 save(); pullKnown();
 $("q").value = LS.get("lastQ", "");
-if ($("q").value) search();
+renderChips(); if ($("q").value) search();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
