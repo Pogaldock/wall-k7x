@@ -5,7 +5,7 @@ const LS = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
-let kept = LS.get("kept", []);            // [{img, page, src, credit, q, t}]  (all ever kept on this phone)
+let kept = LS.get("kept", []).map(k => ({ img: k.img }));   // only the image address of everything kept (to avoid repeats); labels never stay on the phone
 let queue = LS.get("queue", []);          // kept but not yet synced
 let hidden = new Set(LS.get("hidden", []));
 let known = new Set(LS.get("known", []));  // image URLs already in the library (from the laptop + earlier syncs)
@@ -23,7 +23,8 @@ const S = {
     const j = await r.json();
     if (p === 1) suggestChannels(j.channels || []);
     return (j.blocks || []).filter(b => b.image).map(b => ({ thumb: b.image.display.url, img: b.image.original.url,
-      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "" }));
+      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
+      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: [] }));
   }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
     const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
@@ -33,9 +34,16 @@ const S = {
     const j = await r.json();
     // thumbnails straight from Flickr (small "_n" size) are much faster than the archive's thumbnail server
     const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
-    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : "") }));
+    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : ""),
+      title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) }));
   }}
 };
+
+// Are.na: the names of all the boards an image is saved on = how other people labelled it
+async function boardsFor(id) {
+  try { const j = await (await fetch(`https://api.are.na/v2/blocks/${id}/channels?per=50`)).json(); return (j.channels || []).map(c => (c.title || "").trim()).filter(Boolean); }
+  catch (e) { return []; }
+}
 
 // ---------- suggestions ----------
 let chipsQ = [];
@@ -91,8 +99,10 @@ function card(it) {
       else toast("already in the library");
       return;
     }
-    const rec = { img: it.img, page: it.page, src: it.src, credit: it.credit, q: currentQueries().join(", "), t: new Date().toISOString() };
-    kept.push(rec); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
+    const rec = { img: it.img, thumb: it.thumb, page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
+      tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
+    if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); });
+    kept.push({ img: rec.img }); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
     if (queue.length >= 20) sync(true);
   };
   return d;
