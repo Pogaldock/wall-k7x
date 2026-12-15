@@ -160,7 +160,8 @@ async function loadMore() {
   for (const q of qs) for (const [k, s] of Object.entries(S)) {
     const id = k + "|" + q; if (exhausted[id]) continue;
     const p = (s.page[q] || 0) + 1; s.page[q] = p;
-    batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; }).catch(e => { errs.push(e.message); return []; }));
+    batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; })
+      .catch(e => { errs.push(s.label + (/fetch/i.test(e.message) ? " isn't answering right now (too busy), showing the rest" : ": " + e.message)); return []; }));
   }
   const res = await Promise.all(batches);
   if (my !== runId) { loading = false; return; }
@@ -169,7 +170,7 @@ async function loadMore() {
   for (let i = 0; any; i++) { any = false; for (const b of res) if (b[i]) { mixed.push(b[i]); any = true; } }
   learnTags(mixed.filter(x => x.src === "Flickr"));
   add(mixed);
-  $("status").textContent = errs.length ? errs[0] : `${seenNow.size} images`;
+  $("status").textContent = `${seenNow.size} images` + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
   $("more").textContent = batches.length ? "scroll for more" : "that's everything for these words";
   loading = false;
 }
