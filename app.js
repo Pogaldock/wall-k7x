@@ -31,7 +31,9 @@ const S = {
     if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
     if (!r.ok) throw new Error("Flickr " + r.status);
     const j = await r.json();
-    return (j.results || []).map(x => ({ thumb: x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : "") }));
+    // thumbnails straight from Flickr (small "_n" size) are much faster than the archive's thumbnail server
+    const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
+    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : "") }));
   }}
 };
 
