@@ -204,6 +204,10 @@ async function pullKnown() {
 $("go").onclick = () => { renderChips(); search(); };
 $("q").onkeydown = e => { if (e.key === "Enter") { renderChips(); search(); } };
 
+// fold the keyword chips away so the images get the screen; the choice is remembered
+function setFold(f) { document.querySelector("header").classList.toggle("folded", f); $("fold").textContent = f ? "tags ▸" : "tags ▾"; LS.set("folded", f); }
+$("fold").onclick = () => setFold(!document.querySelector("header").classList.contains("folded"));
+setFold(LS.get("folded", false));
 $("gear").onclick = () => { $("tok").value = LS.get("tok", ""); $("repo").value = LS.get("repo", "Pogaldock/clip-fetch"); $("nhid").textContent = hidden.size; $("set").classList.add("on"); };
 $("close").onclick = () => $("set").classList.remove("on");
 $("save").onclick = () => { LS.set("tok", $("tok").value.trim()); LS.set("repo", $("repo").value.trim()); $("setmsg").textContent = "saved"; pullKnown(); };
