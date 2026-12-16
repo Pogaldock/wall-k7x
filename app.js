@@ -140,7 +140,7 @@ function suggestChannels(chs) {
 }
 
 // ---------- wall ----------
-let cols = [], pending = [], loading = false, runId = 0, exhausted = {};
+let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, forYou = false;
 const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 function resetWall() {
   const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
@@ -302,7 +302,6 @@ $("ovcheck").onclick = async () => {
 // your search words, photographers) are read into memory only, never saved on the phone or shown.
 // Each scroll picks a few labels at random, weighted by how often they appear in your picks, plus some rarely used ones
 // so it keeps surprising you. Keeping an image pushes its labels up, × pushes them down (this session only).
-let forYou = false;
 const fy = {
   w: null, used: new Map(), n: 0,
   async load() {
