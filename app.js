@@ -185,6 +185,13 @@ async function loadMore() {
   $("status").textContent = `${seenNow.size} images` + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
   $("more").textContent = batches.length ? "scroll for more" : "that's everything for these words";
   loading = false;
+  // a site said "too busy": undo the page count for the failed sources and try again in a minute, without hammering it
+  if (errs.length) {
+    for (const [k, s] of Object.entries(S)) for (const q of qs) if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--;
+    clearTimeout(loadMore.retry);
+    loadMore.retry = setTimeout(() => { if (my === runId) loadMore(); }, 60000);
+    $("status").textContent += " · trying again in a minute";
+  }
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
