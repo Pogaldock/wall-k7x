@@ -53,6 +53,11 @@ header.folded #active,header.folded #chips{display:none}
 <div id="more"></div>
 <div id="set">
   <h3 style="margin:0">Settings</h3>
+  <label>Are.na key (makes Are.na allow 4x more). Get it at <a href="https://www.are.na/settings/personal-access-tokens" target="_blank" style="color:#9f9">are.na/settings/personal-access-tokens</a>, read only. Stays on this phone.</label>
+  <input id="akey" type="password" autocomplete="off">
+  <label>Openverse (where Flickr comes from): type your email, tap Register, then click the link they email you.</label>
+  <div class="row"><input id="ovmail" type="email" placeholder="your email" autocomplete="email"><button id="ovreg">Register</button><button id="ovcheck">Check</button></div>
+  <p id="ovstate" style="color:#aaa;font-size:13px;margin:6px 0"></p>
   <label>GitHub key (fine-grained, write access to one private repo only). Stays on this phone.</label>
   <input id="tok" type="password" autocomplete="off">
   <label>Library repo</label>
@@ -64,5 +69,5 @@ header.folded #active,header.folded #chips{display:none}
   <p style="color:#666;font-size:12px;margin-top:30px">Hidden images: <span id="nhid"></span> · <button id="unhide" style="padding:4px 8px;font-size:12px">clear hidden</button></p>
 </div>
 <div id="toast"></div>
-<script src="app.js?v=1797408636"></script>
+<script src="app.js?v=1797408951"></script>
 </body></html>

@@ -15,13 +15,37 @@ const toast = t => { const d = $("toast"); d.textContent = t; d.style.display = 
 // same picture at a different size = same key (query params, Flickr size suffixes like _b/_m/_o, Are.na resize wrappers)
 const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(staticflickr\.com\/.*?\/\d+_[0-9a-f]+)(_[a-z0-9])?\.(jpe?g|png|gif)$/i, "$1").replace(/^.*?\/(\d+)\/original_/, "arena/$1/original_");
 
+// ---------- your own free keys (stay only on this phone) ----------
+// Are.na: a personal key moves you from the guest limit (30 a minute, shared by your whole home connection) to 120 a minute on your account
+const arena = (url) => { const k = LS.get("arenaKey", ""); return fetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}); };
+// Openverse: a registered app gets its own allowance instead of the anonymous 200 a day per connection.
+// Its access token expires, so the app asks for a fresh one with your app id + secret whenever needed.
+async function ovToken(force) {
+  const id = LS.get("ovId", ""), sec = LS.get("ovSecret", ""); if (!id || !sec) return "";
+  const t = LS.get("ovTok", null);
+  if (!force && t && t.exp > Date.now() + 60000) return t.tok;
+  try {
+    const r = await fetch("https://api.openverse.org/v1/auth_tokens/token/", { method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: id, client_secret: sec }) });
+    if (!r.ok) return "";
+    const j = await r.json(); LS.set("ovTok", { tok: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 }); return j.access_token;
+  } catch (e) { return ""; }
+}
+async function ov(url) {
+  let tok = await ovToken();
+  let r = await fetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {});
+  if (r.status === 401 && tok) { tok = await ovToken(true); r = await fetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {}); }
+  return r;
+}
+
 // ---------- sources ----------
 const S = {
   // Are.na: its search no longer returns images to anonymous visitors, only boards. So: find the boards that match,
   // then show their images (hand-curated), one board per page of scrolling. The board's name becomes a label.
   arena: { label: "Are.na", page: {}, boards: {}, async fetch(q, p) {
     if (!this.boards[q]) {
-      const r = await fetch(`https://api.are.na/v2/search?per=20&q=${encodeURIComponent(q)}`);
+      const r = await arena(`https://api.are.na/v2/search?per=20&q=${encodeURIComponent(q)}`);
       if (!r.ok) throw new Error("Are.na " + r.status);
       const j = await r.json();
       suggestChannels(j.channels || []);
@@ -30,7 +54,7 @@ const S = {
     }
     const bs = this.boards[q]; if (!bs.length) return [];
     const ch = bs[(p - 1) % bs.length], pg = Math.floor((p - 1) / bs.length) + 1;
-    const r = await fetch(`https://api.are.na/v2/channels/${ch.slug}/contents?per=30&page=${pg}`);
+    const r = await arena(`https://api.are.na/v2/channels/${ch.slug}/contents?per=30&page=${pg}`);
     if (!r.ok) throw new Error("Are.na " + r.status);
     const j = await r.json();
     const title = (ch.title || "").trim();
@@ -39,7 +63,7 @@ const S = {
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
-    const r = await fetch(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
+    const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
     if (r.status === 401) throw new Error("Flickr: asked for too many at once");
     if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
     if (!r.ok) throw new Error("Flickr " + r.status);
@@ -53,7 +77,7 @@ const S = {
 
 // Are.na: the names of all the boards an image is saved on = how other people labelled it
 async function boardsFor(id) {
-  try { const j = await (await fetch(`https://api.are.na/v2/blocks/${id}/channels?per=50`)).json(); return (j.channels || []).map(c => (c.title || "").trim()).filter(Boolean); }
+  try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=50`)).json(); return (j.channels || []).map(c => (c.title || "").trim()).filter(Boolean); }
   catch (e) { return []; }
 }
 
@@ -237,9 +261,9 @@ $("q").onkeydown = e => { if (e.key === "Enter") { renderChips(); search(); } };
 function setFold(f) { document.querySelector("header").classList.toggle("folded", f); $("fold").textContent = f ? "tags ▸" : "tags ▾"; LS.set("folded", f); }
 $("fold").onclick = () => setFold(!document.querySelector("header").classList.contains("folded"));
 setFold(LS.get("folded", false));
-$("gear").onclick = () => { $("tok").value = LS.get("tok", ""); $("repo").value = LS.get("repo", "Pogaldock/clip-fetch"); $("nhid").textContent = hidden.size; $("set").classList.add("on"); };
+$("gear").onclick = () => { $("akey").value = LS.get("arenaKey", ""); ovShow(); $("tok").value = LS.get("tok", ""); $("repo").value = LS.get("repo", "Pogaldock/clip-fetch"); $("nhid").textContent = hidden.size; $("set").classList.add("on"); };
 $("close").onclick = () => $("set").classList.remove("on");
-$("save").onclick = () => { LS.set("tok", $("tok").value.trim()); LS.set("repo", $("repo").value.trim()); $("setmsg").textContent = "saved"; pullKnown(); };
+$("save").onclick = () => { LS.set("arenaKey", $("akey").value.trim()); LS.set("tok", $("tok").value.trim()); LS.set("repo", $("repo").value.trim()); $("setmsg").textContent = "saved"; pullKnown(); };
 $("sync").onclick = () => sync(false);
 $("unhide").onclick = () => { hidden.clear(); LS.set("hidden", []); $("nhid").textContent = 0; };
 addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sync(true); });   // sync when you leave the app
@@ -247,3 +271,25 @@ save(); pullKnown();
 $("q").value = LS.get("lastQ", "");
 renderChips(); if ($("q").value) search();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+// ---------- Openverse sign-up from the phone ----------
+function ovShow() { $("ovstate").textContent = LS.get("ovId", "") ? "Registered on this phone. If you haven't yet, click the link in Openverse's email." : "Not registered yet."; }
+$("ovreg").onclick = async () => {
+  const email = $("ovmail").value.trim(); if (!/.+@.+\..+/.test(email)) { $("ovstate").textContent = "Type your email first."; return; }
+  if (LS.get("ovId", "") && !confirm("Already registered. Register a new one?")) return;
+  $("ovstate").textContent = "registering...";
+  try {
+    const r = await fetch("https://api.openverse.org/v1/auth_tokens/register/", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "image-wall-" + Math.random().toString(36).slice(2, 8), description: "Personal image picker for browsing openly licensed images", email }) });
+    const j = await r.json();
+    if (!r.ok || !j.client_id) { $("ovstate").textContent = "Openverse said no: " + JSON.stringify(j).slice(0, 160); return; }
+    LS.set("ovId", j.client_id); LS.set("ovSecret", j.client_secret); LS.set("ovTok", null);
+    $("ovstate").textContent = "Done. Now open the email from Openverse and click the link inside. Until then the old limit still applies.";
+  } catch (e) { $("ovstate").textContent = "Couldn't reach Openverse: " + e.message; }
+};
+$("ovcheck").onclick = async () => {
+  const tok = await ovToken(true); if (!tok) { $("ovstate").textContent = "No working key yet."; return; }
+  try { const j = await (await fetch("https://api.openverse.org/v1/rate_limit/", { headers: { Authorization: "Bearer " + tok } })).json();
+    $("ovstate").textContent = "Key works. Level: " + (j.rate_limit_model || "?") + " · used today: " + (j.requests_today ?? "?") + (j.verified === false ? " · email not confirmed yet" : ""); }
+  catch (e) { $("ovstate").textContent = "Check failed: " + e.message; }
+};
