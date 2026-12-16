@@ -63,7 +63,7 @@ const S = {
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
-    const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&q=${encodeURIComponent(q)}`);
+    const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&` + (q.startsWith("@") ? `creator=${encodeURIComponent(q.slice(1))}` : `q=${encodeURIComponent(q)}`));
     if (r.status === 401) throw new Error("Flickr: asked for too many at once");
     if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
     if (!r.ok) throw new Error("Flickr " + r.status);
@@ -153,7 +153,7 @@ function card(it) {
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
   im.onerror = () => { if (im.src !== it.img) im.src = it.img; else d.remove(); };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
-  x.onclick = e => { e.stopPropagation(); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
+  x.onclick = e => { e.stopPropagation(); if (forYou) fy.less(it); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
   const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
   d.append(im, x, s);
   d.onclick = () => {
@@ -165,7 +165,7 @@ function card(it) {
     }
     const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
       tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
-    learnKept(it.tags || []);
+    learnKept(it.tags || []); if (forYou) fy.more(it);
     if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); learnKept(bs); });
     kept.push({ img: rec.img }); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
     if (queue.length >= 20) sync(true);
@@ -191,9 +191,11 @@ setInterval(drain, 90);
 
 async function loadMore() {
   if (loading) return; loading = true;
-  const my = runId, qs = currentQueries(); let errs = [];
+  const my = runId, qs = forYou ? [] : currentQueries(); let errs = [];
   const batches = [];
-  for (const q of qs) for (const [k, s] of Object.entries(S)) {
+  const plan = forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).map(k => [k, q]));
+  if (my !== runId || (forYou && !plan.length)) { loading = false; return; }
+  for (const [k, q] of plan) { const s = S[k];
     const id = k + "|" + q; if (exhausted[id]) continue;
     const p = (s.page[q] || 0) + 1; s.page[q] = p;
     batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; })
@@ -207,11 +209,11 @@ async function loadMore() {
   learnTags(mixed.filter(x => x.src === "Flickr"));
   add(mixed);
   $("status").textContent = `${seenNow.size} images` + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
-  $("more").textContent = batches.length ? "scroll for more" : "that's everything for these words";
+  $("more").textContent = batches.length || forYou ? "scroll for more" : "that's everything for these words";
   loading = false;
   // a site said "too busy": undo the page count for the failed sources and try again in a minute, without hammering it
   if (errs.length) {
-    for (const [k, s] of Object.entries(S)) for (const q of qs) if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--;
+    for (const [k, q] of plan) { const s = S[k]; if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--; }
     clearTimeout(loadMore.retry);
     loadMore.retry = setTimeout(() => { if (my === runId) loadMore(); }, 60000);
     $("status").textContent += " · trying again in a minute";
@@ -219,6 +221,7 @@ async function loadMore() {
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
+  setForYou(false);
   runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
   LS.set("lastQ", $("q").value);
   resetWall(); loadMore();
@@ -292,4 +295,76 @@ $("ovcheck").onclick = async () => {
   try { const j = await (await fetch("https://api.openverse.org/v1/rate_limit/", { headers: { Authorization: "Bearer " + tok } })).json();
     $("ovstate").textContent = "Key works. Level: " + (j.rate_limit_model || "?") + " · used today: " + (j.requests_today ?? "?") + (j.verified === false ? " · email not confirmed yet" : ""); }
   catch (e) { $("ovstate").textContent = "Check failed: " + e.message; }
+};
+
+// ---------- for you ----------
+// A feed built from everything you've kept: the labels in your library index (Flickr tags, Are.na board names,
+// your search words, photographers) are read into memory only, never saved on the phone or shown.
+// Each scroll picks a few labels at random, weighted by how often they appear in your picks, plus some rarely used ones
+// so it keeps surprising you. Keeping an image pushes its labels up, × pushes them down (this session only).
+let forYou = false;
+const fy = {
+  w: null, used: new Map(), n: 0,
+  async load() {
+    if (this.w) return this.w;
+    const STOP = /^(person|people|man|woman|men|women|girl|boy|face|selfie|me|friends?|family|day|night|today|trip|travel|holiday|vacation|canon|nikon|sony|iphone|flickr|explore|explored|bestof\w*)$/;
+    const w = new Map(), bump = (k, kind, v) => {
+      // tidy: strip decoration (✱, quotes, mojibake), drop beat names from the laptop picker ("hook: ...") and long phrases
+      k = String(k || "").toLowerCase().replace(/[^\p{L}\p{N}@ '&.-]+/gu, " ").replace(/\s+/g, " ").trim();
+      if (!k || (kind !== "fl@" && (junkTag(k) || STOP.test(k) || !/[a-z]{3}/.test(k) || /:/.test(String(arguments[0])) || k.split(" ").length > 4))) return;
+      const id = kind + "|" + k; w.set(id, (w.get(id) || 0) + v); };
+    const addEntry = (e, recent) => {
+      const v = recent ? 1.5 : 1;
+      for (const t of e.tags || []) bump(t, e.src === "Are.na" ? "ar" : "fl", v);
+      for (const q of String(e.keywords || e.q || "").split(",")) bump(q, "both", 0.5 * v);
+      if (e.src === "Flickr" && e.credit) bump(String(e.credit).split(/\s*(?:·|Â·|â\S*)\s*(?:cc|$)/i)[0], "fl@", 0.7 * v);
+    };
+    if (LS.get("tok", "")) {
+      try {
+        const r = await gh("contents/phone-picks/library.jsonl", { headers: { Accept: "application/vnd.github.raw+json" } });
+        if (r.ok) { const lines = (await r.text()).split("\n").filter(Boolean); lines.forEach((l, i) => { try { addEntry(JSON.parse(l), i > lines.length - 150); } catch (e) {} }); }
+      } catch (e) {}
+    }
+    for (const e of queue) addEntry(e, true);
+    this.w = w; return w;
+  },
+  labelsOf(it) { const out = (it.tags || []).map(t => (it.src === "Are.na" ? "ar|" : "fl|") + String(t).toLowerCase().trim());
+    if (it.src === "Flickr" && it.credit) out.push("fl@|" + String(it.credit).split(/\s*(?:·|Â·|â\S*)\s*(?:cc|$)/i)[0].toLowerCase().trim()); return out; },
+  more(it) { if (!this.w) return; for (const id of this.labelsOf(it)) this.w.set(id, (this.w.get(id) || 0) + 2); },
+  less(it) { if (!this.w) return; for (const id of this.labelsOf(it)) if (this.w.has(id)) this.w.set(id, this.w.get(id) * 0.5); },
+  pick(entries) {
+    const tot = entries.reduce((a, [, v]) => a + v, 0); let r = Math.random() * tot;
+    for (const e of entries) { r -= e[1]; if (r <= 0) return e[0]; } return entries[entries.length - 1][0];
+  },
+  async seeds() {
+    const w = await this.load(); this.n++;
+    if (!w.size) { $("status").textContent = "for you needs your GitHub key in ⚙ (to read your library)"; return []; }
+    // labels used in the last few scrolls rest for a bit, so the feed moves on
+    const fresh = [...w].filter(([id]) => !(this.n - (this.used.get(id) || -99) < 4));
+    const pool = fresh.length >= 6 ? fresh : [...w];
+    const top = pool.map(([id, v]) => [id, Math.pow(v, 0.8)]);
+    const tail = pool.filter(([, v]) => v <= 1.5).map(([id]) => [id, 1]);
+    const picked = new Set();
+    for (let i = 0; i < 4 && picked.size < pool.length; i++) picked.add(i === 3 && tail.length ? this.pick(tail) : this.pick(top));
+    const plan = [];
+    for (const id of picked) {
+      this.used.set(id, this.n);
+      const [kind, word] = [id.slice(0, id.indexOf("|")), id.slice(id.indexOf("|") + 1)];
+      if (kind === "ar") plan.push(["arena", word]);
+      else if (kind === "fl") plan.push(["flickr", word]);
+      else if (kind === "fl@") plan.push(["flickr", "@" + word]);
+      else plan.push(["arena", word], ["flickr", word]);
+    }
+    return plan;
+  }
+};
+function setForYou(on) {
+  forYou = on; $("fy").classList.toggle("on", on);
+  if (on) { $("q").value = ""; $("q").placeholder = "for you"; renderChips(); }
+  else $("q").placeholder = "keywords, comma separated";
+}
+$("fy").onclick = () => {
+  if (forYou) return;
+  setForYou(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
+  resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
 };
