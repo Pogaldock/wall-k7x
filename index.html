@@ -37,6 +37,15 @@ header.folded #active,header.folded #chips{display:none}
 .it.kept{outline:4px solid #00ff00;outline-offset:-4px}
 .it.kept::after{content:"kept";position:absolute;left:4px;top:4px;padding:2px 6px;background:#00ff00;color:#000;font:800 11px system-ui}
 #more{padding:24px;text-align:center;color:#777}
+#reel{display:none;position:fixed;inset:0;z-index:8;background:#000;flex-direction:column;padding-top:env(safe-area-inset-top)}#reel.on{display:flex}
+.rtop{display:flex;gap:6px;padding:8px;align-items:center}.rtop b{font-size:13px;white-space:nowrap}
+#rbeats{display:flex;gap:6px;overflow-x:auto;padding:0 8px 8px;flex:none}#rbeats button{white-space:nowrap;font:600 12px system-ui;padding:8px 10px;max-width:70vw;overflow:hidden;text-overflow:ellipsis}
+#rbeats button.on{background:#fff;color:#000}#rbeats button i{font-style:normal;color:#0f0;margin-left:6px}#rbeats button.on i{color:#070}
+#rinfo{color:#aaa;font-size:12px;padding:0 10px 6px}
+#rgrid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:0 3px 40px;align-content:start}
+#rgrid div{position:relative;aspect-ratio:1;background:#111;overflow:hidden}#rgrid img{width:100%;height:100%;object-fit:cover;display:block}
+#rgrid div.on{outline:3px solid #0f0;outline-offset:-3px}#rgrid div.on::after{content:"✓";position:absolute;top:4px;right:6px;color:#0f0;font:800 18px system-ui;text-shadow:0 0 4px #000}
+#rgrid div.else img{opacity:.85}#rgrid .sep{grid-column:1/-1;aspect-ratio:auto;background:none;color:#888;font-size:12px;padding:10px 4px 4px}
 #set{display:none;position:fixed;inset:0;z-index:9;background:#000e;padding:20px;padding-top:max(20px,env(safe-area-inset-top))}
 #set.on{display:block}
 #set label{display:block;margin:14px 0 6px;color:#aaa;font-size:13px}
@@ -45,7 +54,7 @@ header.folded #active,header.folded #chips{display:none}
   #fy.on,#gif.on{background:#0f0;color:#000}
 </style></head><body>
 <header>
-  <div class="row"><input id="q" placeholder="keywords, comma separated" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button><button id="fy" aria-label="for you feed">for you</button><button id="gif" aria-label="GIFs only">GIF</button><button id="fold" aria-label="show or hide keywords">tags ▾</button><button id="gear" aria-label="settings">⚙</button></div>
+  <div class="row"><input id="q" placeholder="keywords, comma separated" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button><button id="fy" aria-label="for you feed">for you</button><button id="gif" aria-label="GIFs only">GIF</button><button id="fold" aria-label="show or hide keywords">tags ▾</button><button id="reelBtn" aria-label="reel mode">reel</button><button id="gear" aria-label="settings">⚙</button></div>
   <div id="active"></div>
   <div id="chips"></div>
   <div id="bar"><span id="status">type a word, tap suggestions to add them</span><span id="kept"></span></div>
@@ -68,6 +77,12 @@ header.folded #active,header.folded #chips{display:none}
   <div class="row" style="margin-top:16px"><button class="go" id="save">Save</button><button id="sync">Sync now</button><button id="close">Close</button></div>
   <p id="setmsg" style="color:#9f9;font-size:13px"></p>
   <p style="color:#666;font-size:12px;margin-top:30px">Hidden images: <span id="nhid"></span> · <button id="unhide" style="padding:4px 8px;font-size:12px">clear hidden</button></p>
+</div>
+<div id="reel">
+  <div class="rtop"><b id="rname">reel</b><input id="rq" placeholder="filter your library (words)" autocapitalize="off"><button id="rclose">×</button></div>
+  <div id="rbeats"></div>
+  <div id="rinfo"></div>
+  <div id="rgrid"></div>
 </div>
 <div id="toast"></div>
 <script src="app.js?v=1797410679"></script>
