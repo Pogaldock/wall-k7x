@@ -156,9 +156,9 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
 // The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
 function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 400, fit: "inside", withoutEnlargement: true } } })); }
-// GIFs (main wall AND reel mode): only tiles actually on screen play, at most 8 at once; everything else shows its still frame.
+// GIFs (main wall AND reel mode): only tiles actually on screen play, at most 24 at once; everything else shows its still frame.
 // Phone browsers stop animating ALL GIFs on the page when too many decode at once, so this cap is what keeps them moving.
-const GP = { max: 8, on: new Set(), vis: new Set() };
+const GP = { max: 24, on: new Set(), vis: new Set() };
 function gpUpdate() {
   for (const d of [...GP.vis]) if (!d.isConnected) GP.vis.delete(d);
   for (const d of [...GP.on]) if (!GP.vis.has(d)) { if (d.isConnected) d._im.src = d._still; GP.on.delete(d); }
