@@ -54,11 +54,13 @@ const S = {
     }
     const bs = this.boards[q]; if (!bs.length) return [];
     const ch = bs[(p - 1) % bs.length], pg = Math.floor((p - 1) / bs.length) + 1;
-    const r = await arena(`https://api.are.na/v2/channels/${ch.slug}/contents?per=30&page=${pg}`);
+    // GIF mode: bigger pages (most blocks aren't GIFs) and keep only animated GIFs, shown animated
+    const r = await arena(`https://api.are.na/v2/channels/${ch.slug}/contents?per=${gifOnly ? 100 : 30}&page=${pg}`);
     if (!r.ok) throw new Error("Are.na " + r.status);
     const j = await r.json();
     const title = (ch.title || "").trim();
-    return (j.contents || []).filter(b => b.image).map(b => ({ thumb: b.image.display.url, img: b.image.original.url,
+    const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
+    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: gifOnly ? b.image.original.url : b.image.display.url, img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
@@ -140,7 +142,7 @@ function suggestChannels(chs) {
 }
 
 // ---------- wall ----------
-let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, forYou = false;
+let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, forYou = false, gifOnly = LS.get("gifOnly", false);
 const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 function resetWall() {
   const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
@@ -193,7 +195,7 @@ async function loadMore() {
   if (loading) return; loading = true;
   const my = runId, qs = forYou ? [] : currentQueries(); let errs = [];
   const batches = [];
-  const plan = forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).map(k => [k, q]));
+  const plan = (forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena");
   if (my !== runId || (forYou && !plan.length)) { loading = false; return; }
   for (const [k, q] of plan) { const s = S[k];
     const id = k + "|" + q; if (exhausted[id]) continue;
@@ -367,3 +369,8 @@ $("fy").onclick = () => {
   setForYou(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
   resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
 };
+
+// GIF button: only animated GIFs (Are.na boards; Flickr has none), shown moving
+$("gif").classList.toggle("on", gifOnly);
+$("gif").onclick = () => { gifOnly = !gifOnly; LS.set("gifOnly", gifOnly); $("gif").classList.toggle("on", gifOnly);
+  for (const k in S) { S[k].page = {}; } exhausted = {}; $("go").click(); };
