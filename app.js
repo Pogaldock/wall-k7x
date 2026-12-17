@@ -160,17 +160,34 @@ function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/
 // Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
 // so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
 const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "" };
-const BUILD = "1797516256";
+const BUILD = "1797516363";
 // tiny status bottom-left: build, decoder support, playing tiles, frames drawn, last error (so a phone screenshot tells us what's wrong)
 setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
   el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr${GP.err ? " · " + GP.err : ""}`; }, 1000);
 const gifCache = new Map();   // url -> Promise<ArrayBuffer>, so scrolling back doesn't download again
+// Fallback when the browser's ImageDecoder can't read a GIF (Chrome on some Android phones): decode it in JavaScript (gifuct-js)
+let gifuct = null;
+async function playWithGifuct(d, run, buf) {
+  gifuct = gifuct || import("https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm");
+  const { parseGIF, decompressFrames } = await gifuct; const gif = parseGIF(buf), frames = decompressFrames(gif, true); if (!frames.length || d._run !== run) return;
+  const W = gif.lsd.width, H = gif.lsd.height, cv = document.createElement("canvas"); cv.width = W; cv.height = H; cv.className = "gifcv";
+  const cx = cv.getContext("2d"), pc = document.createElement("canvas"), px = pc.getContext("2d"); d.append(cv); run.cv = cv;
+  let i = 0, prev = null;
+  while (d._run === run) {
+    const f = frames[i];
+    if (prev && prev.disposalType === 2) cx.clearRect(prev.dims.left, prev.dims.top, prev.dims.width, prev.dims.height);
+    pc.width = f.dims.width; pc.height = f.dims.height; px.putImageData(new ImageData(f.patch, f.dims.width, f.dims.height), 0, 0);
+    cx.drawImage(pc, f.dims.left, f.dims.top); GP.drawn++; prev = f;
+    await new Promise(r => setTimeout(r, Math.max(20, f.delay || 100))); i = (i + 1) % frames.length;
+  }
+}
 async function gifStart(d) {
-  if (!("ImageDecoder" in window)) { d._im.src = d._anim; return; }   // old browsers: plain animated <img>
   const run = d._run = {}; try {
     if (!gifCache.has(d._anim)) gifCache.set(d._anim, fetch(d._anim, { referrerPolicy: "no-referrer" }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }));
     const buf = await gifCache.get(d._anim); if (d._run !== run) return;
-    const dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; const n = dec.tracks.selectedTrack.frameCount;
+    if (!("ImageDecoder" in window) || GP.noDecoder) return await playWithGifuct(d, run, buf);
+    let dec; try { dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; } catch (e) { GP.noDecoder = true; GP.err = "js decoder"; return await playWithGifuct(d, run, buf); }
+    const n = dec.tracks.selectedTrack.frameCount;
     const cv = document.createElement("canvas"); cv.className = "gifcv"; const cx = cv.getContext("2d"); d.append(cv); run.cv = cv; run.dec = dec;
     let i = 0;
     while (d._run === run) {
