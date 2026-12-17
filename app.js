@@ -156,13 +156,32 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
 // The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
 function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 400, fit: "inside", withoutEnlargement: true } } })); }
-// GIFs (main wall AND reel mode): only tiles actually on screen play, at most 24 at once; everything else shows its still frame.
-// Phone browsers stop animating ALL GIFs on the page when too many decode at once, so this cap is what keeps them moving.
+// GIFs (main wall AND reel mode): only tiles on screen play (max 24); the rest show their still frame.
+// Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
+// so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
 const GP = { max: 24, on: new Set(), vis: new Set() };
+const gifCache = new Map();   // url -> Promise<ArrayBuffer>, so scrolling back doesn't download again
+async function gifStart(d) {
+  if (!("ImageDecoder" in window)) { d._im.src = d._anim; return; }   // old browsers: plain animated <img>
+  const run = d._run = {}; try {
+    if (!gifCache.has(d._anim)) gifCache.set(d._anim, fetch(d._anim, { referrerPolicy: "no-referrer" }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }));
+    const buf = await gifCache.get(d._anim); if (d._run !== run) return;
+    const dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; const n = dec.tracks.selectedTrack.frameCount;
+    const cv = document.createElement("canvas"); cv.className = "gifcv"; const cx = cv.getContext("2d"); d.append(cv); run.cv = cv; run.dec = dec;
+    let i = 0;
+    while (d._run === run) {
+      const { image } = await dec.decode({ frameIndex: i }); if (d._run !== run) { image.close(); break; }
+      if (cv.width !== image.displayWidth) { cv.width = image.displayWidth; cv.height = image.displayHeight; }
+      cx.drawImage(image, 0, 0); const ms = Math.max(20, (image.duration || 100000) / 1000); image.close();
+      i = (i + 1) % Math.max(1, n); await new Promise(r => setTimeout(r, ms));
+    }
+  } catch (e) { if (d._run === run) d._im.src = d._anim; }   // decoding failed: fall back to the plain GIF
+}
+function gifStop(d) { const r = d._run; d._run = null; if (r) { r.cv && r.cv.remove(); try { r.dec && r.dec.close(); } catch (e) {} } if (d._im.src !== d._still) d._im.src = d._still; }
 function gpUpdate() {
   for (const d of [...GP.vis]) if (!d.isConnected) GP.vis.delete(d);
-  for (const d of [...GP.on]) if (!GP.vis.has(d)) { if (d.isConnected) d._im.src = d._still; GP.on.delete(d); }
-  for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { d._im.src = d._anim; GP.on.add(d); } }
+  for (const d of [...GP.on]) if (!GP.vis.has(d)) { gifStop(d); GP.on.delete(d); }
+  for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); } }
 }
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { threshold: 0.3 });
 function card(it) {
