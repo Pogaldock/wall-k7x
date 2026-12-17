@@ -391,11 +391,12 @@ $("gif").onclick = () => { gifOnly = !gifOnly; LS.set("gifOnly", gifOnly); $("gi
 
 // ---------- REEL MODE: one list of every search term in the reel, your library on the right ----------
 // Beats and their terms come from the reel pipeline (pipeline/picker/beats.json in the private repo); your library is phone-picks/library.jsonl.
-// Tap a term to see what in your library matches it; tap images to throw them in ONE pool (sorting into beats comes later, with Claude).
-// "wall" next to a term searches the main wall for it, for things your library doesn't have yet. GIFs play while on screen.
-// Picks save to reels/<project>/picks.json in the repo: {"pool":[{"file","term"}]}.
+// Each theme of the script is a box on the left with its keywords. Tap a box to see what matches it; tap a keyword to narrow.
+// Tap an image = it goes in the selected box. Hold an image and drag it = drop it in any box. Tap a picked image again to take it out.
+// "wall" on a keyword searches the main wall for it, for things your library doesn't have yet. GIFs play while on screen.
+// Picks save to reels/<project>/picks.json in the repo: {"themes":{"<theme>":[{"file","term"}]}}.
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c]);
-const R = { beats: null, lib: [], picks: { pool: [] }, sha: null, term: "*", project: "" };
+const R = { beats: null, lib: [], picks: { themes: {} }, sha: null, term: "*", theme: null, project: "" };
 async function ghRaw(path) { const r = await gh("contents/" + path, { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) throw new Error(path + " " + r.status); return r.text(); }
 const isGif = e => /\.gif(\?|$)/i.test(e.img || "") || /\.gif$/i.test(e.file || "");
 async function openReel() {
@@ -406,8 +407,12 @@ async function openReel() {
     R.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img);
     R.lib.forEach(e => e._t = " " + [e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
     try { const r = await gh(`contents/reels/${R.project}/picks.json`); if (r.ok) { const j = await r.json(); R.sha = j.sha; R.picks = JSON.parse(decodeURIComponent(escape(atob(j.content.replace(/\n/g, ""))))); } } catch (e) {}
-    const local = LS.get("reelPool:" + R.project, null); if (local) R.picks.pool = local;
-    R.picks.pool = R.picks.pool || [];
+    const local = LS.get("reelThemes:" + R.project, null); if (local) R.picks.themes = local;
+    R.picks.themes = R.picks.themes || {};
+    if (R.picks.pool && R.picks.pool.length) { (R.picks.themes["unsorted"] = R.picks.themes["unsorted"] || []).push(...R.picks.pool); delete R.picks.pool; }
+    if (!R.theme && R.beats[0]) R.theme = R.beats[0].beat;
+    R.term = "all";
+    R.lib.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));   // newest first, GIFs and images together
     renderReel();
   } catch (e) { $("rinfo").textContent = "couldn't load: " + e.message; }
 }
@@ -417,23 +422,34 @@ function matches(term, e) {   // the whole phrase, or every word of it (a word a
   const ws = t.trim().split(" ").filter(w => w.length > 2); return ws.length > 0 && ws.every(w => e._t.includes(" " + w + " ") || e._t.includes(" " + w + "s "));
 }
 const allTerms = () => [...new Set((R.beats || []).flatMap(b => b.queries || []))];
+const allPicks = () => Object.values(R.picks.themes).flat();
+const whereIs = f => Object.keys(R.picks.themes).find(k => R.picks.themes[k].some(p => p.file === f));
 function libFor(term) {
   if (term === "*") return R.lib.filter(e => allTerms().some(t => matches(t, e)));
   if (term === "gifs") return R.lib.filter(isGif);
   if (term === "all") return R.lib.slice();
-  if (term === "picked") { const f = new Set(R.picks.pool.map(p => p.file)); return R.lib.filter(e => f.has(e.file)); }
+  if (term === "theme") { const b = (R.beats || []).find(x => x.beat === R.theme); const f = new Set((R.picks.themes[R.theme] || []).map(p => p.file));
+    return R.lib.filter(e => f.has(e.file) || (b && (b.queries || []).some(q => matches(q, e)))); }
   return R.lib.filter(e => matches(term, e));
 }
+const byFile = () => { const m = {}; R.lib.forEach(e => m[e.file] = e); return m; };
 function renderTerms() {
-  const pickedBy = {}; R.picks.pool.forEach(p => pickedBy[p.term] = (pickedBy[p.term] || 0) + 1);
-  const row = (term, label) => { const n = libFor(term).length;
-    return `<div class="t${term === R.term ? " on" : ""}${n ? "" : " zero"}" data-t="${esc(term)}"><span>${esc(label || term)}</span><em>${n}</em>${pickedBy[term] ? `<i>✓${pickedBy[term]}</i>` : ""}${["*", "picked", "gifs", "all"].includes(term) ? "" : `<b data-w="${esc(term)}">wall</b>`}</div>`; };
-  let h = row("picked", `★ picked (${R.picks.pool.length})`) + row("*", "everything that matches") + row("gifs", "all your GIFs") + row("all", "whole library");
-  for (const b of R.beats || []) h += `<h4>${esc(b.beat)}</h4>` + (b.queries || []).map(q => row(q)).join("");
+  const F = byFile(), names = [...(R.beats || []).map(b => b.beat), ...(R.picks.themes.unsorted ? ["unsorted"] : [])];
+  let h = ["all:whole library (newest first)", "*:suggested for the themes"].map(x => { const [k, l] = x.split(":");
+    return `<div class="t${R.term === k ? " on" : ""}" data-t="${k}"><span>${l}</span><em>${libFor(k).length}</em></div>`; }).join("");
+  for (const name of names) {
+    const b = (R.beats || []).find(x => x.beat === name) || { beat: name, queries: [] }, got = R.picks.themes[name] || [];
+    h += `<div class="box${R.theme === name ? " on" : ""}" data-b="${esc(name)}"><h4>${esc(name)} <i>${got.length || ""}</i>${b.queries && b.queries.length ? `<span class="sug">suggested</span>` : ""}</h4>`
+      + `<div class="kw">${(b.queries || []).map(q => { const n = libFor(q).length; return `<u class="${n ? "" : "zero"}${R.term === q ? " on" : ""}" data-t="${esc(q)}">${esc(q)}<em>${n}</em><b data-w="${esc(q)}">wall</b></u>`; }).join("")}</div>`
+      + `<div class="mini">${got.slice(-8).map(p => F[p.file] ? `<img src="${esc(stillOf(F[p.file]))}" referrerpolicy="no-referrer" loading="lazy">` : "").join("")}</div></div>`;
+  }
   $("rterms").innerHTML = h;
-  $("rterms").querySelectorAll(".t").forEach(x => x.onclick = ev => {
-    if (ev.target.dataset.w) { $("reel").classList.remove("on"); $("q").value = ev.target.dataset.w; renderChips(); search(); return; }
-    R.term = x.dataset.t; renderReel(); $("rgrid").scrollTop = 0; });
+  const ri = $("rinfo"); if (ri && R.theme) ri.textContent = ri.textContent.replace(/tap = into “[^”]*”/, `tap = into “${R.theme.slice(0, 24)}”`);
+  $("rterms").querySelectorAll(".t").forEach(x => x.onclick = () => { R.term = x.dataset.t; renderReel(); $("rgrid").scrollTop = 0; });
+  $("rterms").querySelectorAll(".box").forEach(x => x.onclick = ev => {
+    const w = ev.target.closest("[data-w]"); if (w) { ev.stopPropagation(); $("reel").classList.remove("on"); $("q").value = w.dataset.w; renderChips(); search(); return; }
+    const kw = ev.target.closest("u"), sug = ev.target.closest(".sug"); R.theme = x.dataset.b;
+    if (kw || sug) { R.term = kw ? kw.dataset.t : "theme"; renderReel(); $("rgrid").scrollTop = 0; } else renderTerms(); });
 }
 // GIFs: a small animated copy while the tile is on screen, the still frame otherwise
 const gifSmall = u => { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
@@ -441,23 +457,47 @@ const gifSmall = u => { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exe
 const stillOf = e => /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img;
 const rio = new IntersectionObserver(es => es.forEach(x => { const im = x.target.querySelector("img"), e = x.target._e; if (!im || !e) return;
   const want = x.isIntersecting ? gifSmall(e.img) : stillOf(e); if (im.src !== want) im.src = want; }), { root: null, rootMargin: "100px" });
+function putIn(theme, e, term) {   // move an image into a theme (or take it out if it's already there)
+  const was = whereIs(e.file); if (was) R.picks.themes[was] = R.picks.themes[was].filter(p => p.file !== e.file);
+  if (was !== theme) (R.picks.themes[theme] = R.picks.themes[theme] || []).push({ file: e.file, term: term || "" });
+  for (const k of Object.keys(R.picks.themes)) if (!R.picks.themes[k].length) delete R.picks.themes[k];
+  LS.set("reelThemes:" + R.project, R.picks.themes); savePicksSoon(); renderTerms();
+  $("rgrid").querySelectorAll("div").forEach(d => d._e && d.classList.toggle("on", !!whereIs(d._e.file)));
+  const ri = $("rinfo"); ri.textContent = ri.textContent.replace(/^\d+ placed/, allPicks().length + " placed");
+  const n = (R.picks.themes[theme] || []).length; toast(was === theme ? "taken out" : `→ ${theme.slice(0, 30)} (${n})`);
+}
+// hold-and-drag on touch and mouse: hold 250 ms without moving, then a ghost follows the finger; drop on a box
+let drag = null;
+function startDrag(d, e, x, y) { const g = document.createElement("img"); g.src = d.querySelector("img").src; g.className = "ghost"; document.body.append(g);
+  drag = { e, g }; moveDrag(x, y); navigator.vibrate && navigator.vibrate(15); }
+function moveDrag(x, y) { if (!drag) return;
+  const T = $("rterms"), r = T.getBoundingClientRect(); if (x < r.right) { if (y < r.top + 50) T.scrollTop -= 14; else if (y > r.bottom - 50) T.scrollTop += 14; }   // reach boxes off screen
+  drag.g.style.left = x - 40 + "px"; drag.g.style.top = y - 40 + "px";
+  const box = document.elementFromPoint(x, y)?.closest?.(".box"); $("rterms").querySelectorAll(".box").forEach(b => b.classList.toggle("over", b === box)); drag.box = box; }
+function endDrag() { if (!drag) return; const { e, g, box } = drag; g.remove(); drag = null; $("rterms").querySelectorAll(".box.over").forEach(b => b.classList.remove("over"));
+  if (box) putIn(box.dataset.b, e, ""); }
+document.addEventListener("pointermove", ev => { if (drag) { ev.preventDefault(); moveDrag(ev.clientX, ev.clientY); } }, { passive: false });
+document.addEventListener("touchmove", ev => { if (drag) ev.preventDefault(); }, { passive: false });
+document.addEventListener("pointerup", () => { if (drag) setTimeout(endDrag, 0); });
 function renderReel() {
   renderTerms();
-  const q = $("rq").value.trim(), picked = new Set(R.picks.pool.map(p => p.file));
+  const q = $("rq").value.trim();
   const list = q ? R.lib.filter(e => matches(q, e)) : libFor(R.term);
-  list.sort((a, c) => isGif(c) - isGif(a));   // moving ones first
-  const term = q || (["*", "picked", "gifs", "all"].includes(R.term) ? "" : R.term);
-  $("rinfo").textContent = `${R.picks.pool.length} in your pool · ${list.length} shown${q ? ` for “${q}”` : R.term === "*" ? " (all terms)" : R.term === "picked" ? " (your picks)" : ` for “${R.term}”`} · tap to pick, sort later`;
+  const term = q || (["*", "gifs", "all", "theme"].includes(R.term) ? "" : R.term);
+  const label = q ? `“${q}”` : R.term === "theme" ? `theme “${R.theme}”` : R.term === "gifs" ? "all your GIFs" : R.term === "all" ? "your whole library" : R.term === "*" ? "suggestions for all themes" : `“${R.term}”`;
+  $("rinfo").textContent = `${allPicks().length} placed · showing ${list.length} for ${label} · tap = into “${(R.theme || "").slice(0, 24)}”, hold & drag = any box`;
   const g = $("rgrid"); g.innerHTML = ""; rio.disconnect();
-  if (!list.length) { g.innerHTML = `<div class="sep">nothing in your library for this yet: tap “wall” next to the term to find some</div>`; return; }
+  if (!list.length) { g.innerHTML = `<div class="sep">nothing in your library for this yet: tap “wall” next to the keyword to find some</div>`; return; }
   for (const e of list.slice(0, 2500)) {
-    const d = document.createElement("div"); d._e = e; if (picked.has(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
-    const im = new Image(); im.loading = "lazy"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
+    const d = document.createElement("div"); d._e = e; if (whereIs(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
+    const im = new Image(); im.loading = "lazy"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = stillOf(e);
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
-    d.onclick = () => { const k = R.picks.pool.findIndex(p => p.file === e.file);
-      if (k >= 0) R.picks.pool.splice(k, 1); else R.picks.pool.push({ file: e.file, term: term || "(browsing)" });
-      d.classList.toggle("on", k < 0); LS.set("reelPool:" + R.project, R.picks.pool); savePicksSoon(); renderTerms();
-      $("rinfo").textContent = `${R.picks.pool.length} in your pool`; };
+    let hold = null, sx = 0, sy = 0, dragged = false;
+    d.onpointerdown = ev => { sx = ev.clientX; sy = ev.clientY; dragged = false; hold = setTimeout(() => { dragged = true; startDrag(d, e, sx, sy); }, 250); };
+    d.onpointermove = ev => { if (hold && !drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8) { clearTimeout(hold); hold = null; } };
+    d.onpointerup = d.onpointercancel = () => { clearTimeout(hold); hold = null; };
+    d.oncontextmenu = ev => ev.preventDefault();
+    d.onclick = () => { if (dragged) return; if (!R.theme) { toast("tap a theme box first"); return; } putIn(whereIs(e.file) || R.theme, e, term); };
     g.appendChild(d); if (isGif(e)) rio.observe(d);
   }
 }
