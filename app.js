@@ -60,7 +60,7 @@ const S = {
     const j = await r.json();
     const title = (ch.title || "").trim();
     const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: gifOnly ? b.image.original.url : b.image.display.url, img: b.image.original.url,
+    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: b.image.display.url, anim: gifOnly ? b.image.original.url : "", img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
@@ -150,6 +150,12 @@ function resetWall() {
   cols = Array.from({ length: n }, () => { const c = document.createElement("div"); c.className = "col"; w.appendChild(c); return c; });
 }
 const shortest = () => cols.reduce((a, c) => c.offsetHeight < a.offsetHeight ? c : a, cols[0]);
+// GIF mode: a card only plays its GIF while it's on screen (and at most 6 at once); off screen it goes back to the still frame
+const playing = new Set();
+const gifIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target;
+  if (e.isIntersecting && e.intersectionRatio > .35) { if (playing.size >= 6) { const old = playing.values().next().value; old._im.src = old._still; playing.delete(old); }
+    d._im.src = d._anim; playing.add(d); }
+  else if (playing.has(d)) { d._im.src = d._still; playing.delete(d); } } }, { threshold: [0, .35, .7] });
 function card(it) {
   const d = document.createElement("div"); d.className = "it";
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
@@ -158,6 +164,7 @@ function card(it) {
   x.onclick = e => { e.stopPropagation(); if (forYou) fy.less(it); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
   const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
   d.append(im, x, s);
+  if (it.anim) { d._still = it.thumb; d._anim = it.anim; d._im = im; gifIO.observe(d); }
   d.onclick = () => {
     if (d.classList.contains("kept")) {                      // second tap: un-keep (only if not synced yet)
       const i = queue.findIndex(k => k.img === it.img);
