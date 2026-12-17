@@ -408,7 +408,7 @@ async function openReel() {
 }
 const words = s => String(s || "").toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, " ").split(/\s+/).filter(w => w.length > 2);
 function scoreFor(beat, e, extra) {
-  const want = new Set([...words(beat.beat), ...(beat.queries || []).flatMap(words), ...words(extra)]);
+  const want = new Set([...(beat.queries || []).flatMap(words), ...words(extra)]);   // the beat's search words (its title words are too generic)
   const have = [...words(e.keywords), ...(e.tags || []).flatMap(words), ...words(e.title), ...words(e.desc)];
   let s = 0; for (const w of have) if (want.has(w)) s += 1; for (const q of beat.queries || []) if (String(e.keywords || "").toLowerCase().includes(q.toLowerCase())) s += 3;
   return s;
