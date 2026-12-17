@@ -159,7 +159,11 @@ function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/
 // GIFs (main wall AND reel mode): only tiles on screen play (max 24); the rest show their still frame.
 // Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
 // so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
-const GP = { max: 24, on: new Set(), vis: new Set() };
+const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "" };
+const BUILD = "1797516256";
+// tiny status bottom-left: build, decoder support, playing tiles, frames drawn, last error (so a phone screenshot tells us what's wrong)
+setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
+  el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr${GP.err ? " · " + GP.err : ""}`; }, 1000);
 const gifCache = new Map();   // url -> Promise<ArrayBuffer>, so scrolling back doesn't download again
 async function gifStart(d) {
   if (!("ImageDecoder" in window)) { d._im.src = d._anim; return; }   // old browsers: plain animated <img>
@@ -172,10 +176,10 @@ async function gifStart(d) {
     while (d._run === run) {
       const { image } = await dec.decode({ frameIndex: i }); if (d._run !== run) { image.close(); break; }
       if (cv.width !== image.displayWidth) { cv.width = image.displayWidth; cv.height = image.displayHeight; }
-      cx.drawImage(image, 0, 0); const ms = Math.max(20, (image.duration || 100000) / 1000); image.close();
+      cx.drawImage(image, 0, 0); GP.drawn++; const ms = Math.max(20, (image.duration || 100000) / 1000); image.close();
       i = (i + 1) % Math.max(1, n); await new Promise(r => setTimeout(r, ms));
     }
-  } catch (e) { if (d._run === run) d._im.src = d._anim; }   // decoding failed: fall back to the plain GIF
+  } catch (e) { GP.err = String(e && e.message || e).slice(0, 40); if (d._run === run) d._im.src = d._anim; }   // decoding failed: fall back to the plain GIF
 }
 function gifStop(d) { const r = d._run; d._run = null; if (r) { r.cv && r.cv.remove(); try { r.dec && r.dec.close(); } catch (e) {} } if (d._im.src !== d._still) d._im.src = d._still; }
 function gpUpdate() {

@@ -67,6 +67,7 @@ header.folded #active,header.folded #chips{display:none}
 #toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#00ff00;color:#000;font:700 14px system-ui;padding:9px 14px;display:none;z-index:10}
   #fy.on,#gif.on{background:#0f0;color:#000}
 .gifcv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+#gifdbg{position:fixed;left:4px;bottom:4px;z-index:30;font:10px ui-monospace,monospace;color:#0f0;background:#000a;padding:1px 4px;pointer-events:none}
 </style></head><body>
 <header>
   <div class="row"><input id="q" placeholder="keywords, comma separated" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button><button id="fy" aria-label="for you feed">for you</button><button id="gif" aria-label="GIFs only">GIF</button><button id="fold" aria-label="show or hide keywords">tags ▾</button><button id="reelBtn" aria-label="reel mode">reel</button><button id="gear" aria-label="settings">⚙</button></div>
@@ -99,5 +100,5 @@ header.folded #active,header.folded #chips{display:none}
   <div id="rbody"><div id="rterms"></div><div id="rgrid"></div></div>
 </div>
 <div id="toast"></div>
-<script src="app.js?v=1797516076"></script>
+<script src="app.js?v=1797516256"></script>
 </body></html>
