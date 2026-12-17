@@ -156,12 +156,15 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
 // The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
 function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 400, fit: "inside", withoutEnlargement: true } } })); }
-// GIF mode: a card only plays its GIF while it's on screen (and at most 6 at once); off screen it goes back to the still frame
-const playing = new Set();
-// small animated copies play whenever they are on screen (or about to be), also while scrolling; far off screen they go back to the still
-const gifIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target;
-  if (e.isIntersecting) { if (!playing.has(d)) { d._im.src = d._anim; playing.add(d); } }
-  else if (playing.has(d)) { d._im.src = d._still; playing.delete(d); } } }, { rootMargin: "400px 0px" });
+// GIFs (main wall AND reel mode): only tiles actually on screen play, at most 8 at once; everything else shows its still frame.
+// Phone browsers stop animating ALL GIFs on the page when too many decode at once, so this cap is what keeps them moving.
+const GP = { max: 8, on: new Set(), vis: new Set() };
+function gpUpdate() {
+  for (const d of [...GP.vis]) if (!d.isConnected) GP.vis.delete(d);
+  for (const d of [...GP.on]) if (!GP.vis.has(d)) { if (d.isConnected) d._im.src = d._still; GP.on.delete(d); }
+  for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { d._im.src = d._anim; GP.on.add(d); } }
+}
+const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { threshold: 0.3 });
 function card(it) {
   const d = document.createElement("div"); d.className = "it";
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
@@ -455,8 +458,6 @@ function renderTerms() {
 const gifSmall = u => { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 240, fit: "inside", withoutEnlargement: true } } })); };
 const stillOf = e => /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img;
-const rio = new IntersectionObserver(es => es.forEach(x => { const im = x.target.querySelector("img"), e = x.target._e; if (!im || !e) return;
-  const want = x.isIntersecting ? gifSmall(e.img) : stillOf(e); if (im.src !== want) im.src = want; }), { root: null, rootMargin: "100px" });
 function putIn(theme, e, term) {   // move an image into a theme (or take it out if it's already there)
   const was = whereIs(e.file); if (was) R.picks.themes[was] = R.picks.themes[was].filter(p => p.file !== e.file);
   if (was !== theme) (R.picks.themes[theme] = R.picks.themes[theme] || []).push({ file: e.file, term: term || "" });
@@ -486,11 +487,12 @@ function renderReel() {
   const term = q || (["*", "gifs", "all", "theme"].includes(R.term) ? "" : R.term);
   const label = q ? `“${q}”` : R.term === "theme" ? `theme “${R.theme}”` : R.term === "gifs" ? "all your GIFs" : R.term === "all" ? "your whole library" : R.term === "*" ? "suggestions for all themes" : `“${R.term}”`;
   $("rinfo").textContent = `${allPicks().length} placed · showing ${list.length} for ${label} · tap = into “${(R.theme || "").slice(0, 24)}”, hold & drag = any box`;
-  const g = $("rgrid"); g.innerHTML = ""; rio.disconnect();
+  const g = $("rgrid"); g.innerHTML = ""; GP.vis.forEach(d => { if (!document.body.contains(d)) gifIO.unobserve(d); });
   if (!list.length) { g.innerHTML = `<div class="sep">nothing in your library for this yet: tap “wall” next to the keyword to find some</div>`; return; }
   for (const e of list.slice(0, 2500)) {
     const d = document.createElement("div"); d._e = e; if (whereIs(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
-    const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = isGif(e) ? gifSmall(e.img) : stillOf(e);   // GIFs load as small animated copies (lazy: only near the screen)
+    const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = stillOf(e);
+    if (isGif(e)) { d._im = im; d._still = stillOf(e); d._anim = gifSmall(e.img); }
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
     let hold = null, sx = 0, sy = 0, dragged = false;
     d.onpointerdown = ev => { sx = ev.clientX; sy = ev.clientY; dragged = false; hold = setTimeout(() => { dragged = true; startDrag(d, e, sx, sy); }, 250); };
@@ -498,8 +500,9 @@ function renderReel() {
     d.onpointerup = d.onpointercancel = () => { clearTimeout(hold); hold = null; };
     d.oncontextmenu = ev => ev.preventDefault();
     d.onclick = () => { if (dragged) return; if (!R.theme) { toast("tap a theme box first"); return; } putIn(whereIs(e.file) || R.theme, e, term); };
-    g.appendChild(d);
+    g.appendChild(d); if (isGif(e)) gifIO.observe(d);
   }
+  gpUpdate();
 }
 let pickTimer; function savePicksSoon() { clearTimeout(pickTimer); pickTimer = setTimeout(savePicks, 1500); }
 async function savePicks() {
