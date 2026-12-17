@@ -490,7 +490,7 @@ function renderReel() {
   if (!list.length) { g.innerHTML = `<div class="sep">nothing in your library for this yet: tap “wall” next to the keyword to find some</div>`; return; }
   for (const e of list.slice(0, 2500)) {
     const d = document.createElement("div"); d._e = e; if (whereIs(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
-    const im = new Image(); im.loading = "lazy"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = stillOf(e);
+    const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = isGif(e) ? gifSmall(e.img) : stillOf(e);   // GIFs load as small animated copies (lazy: only near the screen)
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
     let hold = null, sx = 0, sy = 0, dragged = false;
     d.onpointerdown = ev => { sx = ev.clientX; sy = ev.clientY; dragged = false; hold = setTimeout(() => { dragged = true; startDrag(d, e, sx, sy); }, 250); };
@@ -498,7 +498,7 @@ function renderReel() {
     d.onpointerup = d.onpointercancel = () => { clearTimeout(hold); hold = null; };
     d.oncontextmenu = ev => ev.preventDefault();
     d.onclick = () => { if (dragged) return; if (!R.theme) { toast("tap a theme box first"); return; } putIn(whereIs(e.file) || R.theme, e, term); };
-    g.appendChild(d); if (isGif(e)) rio.observe(d);
+    g.appendChild(d);
   }
 }
 let pickTimer; function savePicksSoon() { clearTimeout(pickTimer); pickTimer = setTimeout(savePicks, 1500); }
