@@ -38,14 +38,22 @@ header.folded #active,header.folded #chips{display:none}
 .it.kept::after{content:"kept";position:absolute;left:4px;top:4px;padding:2px 6px;background:#00ff00;color:#000;font:800 11px system-ui}
 #more{padding:24px;text-align:center;color:#777}
 #reel{display:none;position:fixed;inset:0;z-index:8;background:#000;flex-direction:column;padding-top:env(safe-area-inset-top)}#reel.on{display:flex}
-.rtop{display:flex;gap:6px;padding:8px;align-items:center}.rtop b{font-size:13px;white-space:nowrap}
-#rbeats{display:flex;gap:6px;overflow-x:auto;padding:0 8px 8px;flex:none}#rbeats button{flex:none;white-space:nowrap;font:600 12px system-ui;padding:8px 10px;max-width:70vw;overflow:hidden;text-overflow:ellipsis}
-#rbeats button.on{background:#fff;color:#000}#rbeats button i{font-style:normal;color:#0f0;margin-left:6px}#rbeats button.on i{color:#070}
-#rinfo{color:#aaa;font-size:12px;padding:0 10px 6px}#rbeat{color:#fff;font:700 15px system-ui;padding:2px 10px 4px}
-#rgrid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:calc((100vw - 21px) / 6);gap:2px;padding:0 3px 40px;align-content:start}
+.rtop{display:flex;gap:6px;padding:6px 8px;align-items:center;flex:none}.rtop b{font-size:13px;white-space:nowrap}.rtop input{flex:1;min-width:0}
+#rinfo{color:#aaa;font-size:11px;padding:0 8px 4px;flex:none}
+#rbody{flex:1;display:flex;min-height:0}
+#rterms{width:34%;max-width:230px;flex:none;overflow-y:auto;border-right:1px solid #222;padding-bottom:40px}
+#rterms h4{margin:8px 6px 2px;font:700 10px system-ui;color:#777;text-transform:uppercase;letter-spacing:.04em}
+#rterms .t{display:flex;align-items:center;gap:4px;padding:6px 6px;font:500 12px system-ui;color:#ddd;border-bottom:1px solid #111}
+#rterms .t span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rterms .t em{font-style:normal;color:#777;font-size:10px}#rterms .t i{font-style:normal;color:#0f0;font-size:10px}
+#rterms .t.zero span{color:#a55}#rterms .t.on{background:#fff}#rterms .t.on span{color:#000}
+#rterms .t b{font:600 11px system-ui;color:#09f;padding:0 2px}
+#rgrid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:calc((66vw - 12px) / 4);gap:2px;padding:0 3px 40px;align-content:start}
+@media (min-width:700px){#rgrid{grid-template-columns:repeat(6,1fr);grid-auto-rows:calc((100vw - 250px) / 6)}}
 #rgrid div{position:relative;height:100%;background:#111;overflow:hidden}#rgrid img{width:100%;height:100%;object-fit:cover;display:block}
-#rgrid div.on{outline:3px solid #0f0;outline-offset:-3px}#rgrid div.on::after{content:"✓";position:absolute;top:4px;right:6px;color:#0f0;font:800 18px system-ui;text-shadow:0 0 4px #000}
-#rgrid div.else img{opacity:.85}#rgrid .sep{grid-column:1/-1;height:auto;background:none;color:#888;font-size:12px;padding:10px 4px 4px}
+#rgrid div.gif::before{content:"GIF";position:absolute;left:3px;bottom:3px;font:700 8px system-ui;color:#fff;background:#0008;padding:1px 3px;z-index:1}
+#rgrid div.on{outline:3px solid #0f0;outline-offset:-3px}#rgrid div.on::after{content:"✓";position:absolute;top:2px;right:4px;color:#0f0;font:800 16px system-ui;text-shadow:0 0 4px #000}
+#rgrid .sep{grid-column:1/-1;height:auto;background:none;color:#888;font-size:11px;padding:8px 4px 4px}
 #set{display:none;position:fixed;inset:0;z-index:9;background:#000e;padding:20px;padding-top:max(20px,env(safe-area-inset-top))}
 #set.on{display:block}
 #set label{display:block;margin:14px 0 6px;color:#aaa;font-size:13px}
@@ -79,11 +87,10 @@ header.folded #active,header.folded #chips{display:none}
   <p style="color:#666;font-size:12px;margin-top:30px">Hidden images: <span id="nhid"></span> · <button id="unhide" style="padding:4px 8px;font-size:12px">clear hidden</button></p>
 </div>
 <div id="reel">
-  <div class="rtop"><b id="rname">reel</b><input id="rq" placeholder="filter your library (words)" autocapitalize="off"><button id="rclose">×</button></div>
-  <div id="rbeats"></div>
-  <div id="rbeat"></div><div id="rinfo"></div>
-  <div id="rgrid"></div>
+  <div class="rtop"><b id="rname">reel</b><input id="rq" placeholder="any other word" autocapitalize="off"><button id="rclose">×</button></div>
+  <div id="rinfo"></div>
+  <div id="rbody"><div id="rterms"></div><div id="rgrid"></div></div>
 </div>
 <div id="toast"></div>
-<script src="app.js?v=1797410679"></script>
+<script src="app.js?v=1797514396"></script>
 </body></html>

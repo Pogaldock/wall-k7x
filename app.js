@@ -389,50 +389,77 @@ $("gif").onclick = () => { gifOnly = !gifOnly; LS.set("gifOnly", gifOnly); $("gi
   for (const k in S) { S[k].page = {}; } exhausted = {}; $("go").click(); };
 
 
-// ---------- REEL MODE: pick images from YOUR library for each beat of a reel ----------
-// Beats come from the reel pipeline (pipeline/picker/beats.json in the private repo); your library is phone-picks/library.jsonl.
-// For each beat your library is sorted by how well its words, tags and titles match the beat; tap to put an image on the beat.
-// Choices save to reels/<project>/picks.json in the repo, so Claude builds the edit from exactly what you picked.
-const R = { beats: null, lib: [], picks: {}, sha: null, cur: 0, project: "" };
+// ---------- REEL MODE: one list of every search term in the reel, your library on the right ----------
+// Beats and their terms come from the reel pipeline (pipeline/picker/beats.json in the private repo); your library is phone-picks/library.jsonl.
+// Tap a term to see what in your library matches it; tap images to throw them in ONE pool (sorting into beats comes later, with Claude).
+// "wall" next to a term searches the main wall for it, for things your library doesn't have yet. GIFs play while on screen.
+// Picks save to reels/<project>/picks.json in the repo: {"pool":[{"file","term"}]}.
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c]);
+const R = { beats: null, lib: [], picks: { pool: [] }, sha: null, term: "*", project: "" };
 async function ghRaw(path) { const r = await gh("contents/" + path, { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) throw new Error(path + " " + r.status); return r.text(); }
+const isGif = e => /\.gif(\?|$)/i.test(e.img || "") || /\.gif$/i.test(e.file || "");
 async function openReel() {
   if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (reel mode reads your library)"; return; }
   $("reel").classList.add("on"); $("rinfo").textContent = "loading your library…";
   try {
     const b = JSON.parse(await ghRaw("pipeline/picker/beats.json")); R.beats = b.beats || []; R.project = b.project || "reel"; $("rname").textContent = R.project;
     R.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img);
+    R.lib.forEach(e => e._t = " " + [e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
     try { const r = await gh(`contents/reels/${R.project}/picks.json`); if (r.ok) { const j = await r.json(); R.sha = j.sha; R.picks = JSON.parse(decodeURIComponent(escape(atob(j.content.replace(/\n/g, ""))))); } } catch (e) {}
-    try { Object.assign(R.picks, LS.get("reelPicks:" + R.project, {})); } catch (e) {}
+    const local = LS.get("reelPool:" + R.project, null); if (local) R.picks.pool = local;
+    R.picks.pool = R.picks.pool || [];
     renderReel();
   } catch (e) { $("rinfo").textContent = "couldn't load: " + e.message; }
 }
-const words = s => String(s || "").toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, " ").split(/\s+/).filter(w => w.length > 2);
-function scoreFor(beat, e, extra) {
-  const want = new Set([...(beat.queries || []).flatMap(words), ...words(extra)]);   // the beat's search words (its title words are too generic)
-  const have = [...words(e.keywords), ...(e.tags || []).flatMap(words), ...words(e.title), ...words(e.desc)];
-  let s = 0; for (const w of have) if (want.has(w)) s += 1; for (const q of beat.queries || []) if (String(e.keywords || "").toLowerCase().includes(q.toLowerCase())) s += 3;
-  return s;
+const norm = s => " " + String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+function matches(term, e) {   // the whole phrase, or every word of it (a word also matches its plural)
+  const t = norm(term); if (e._t.includes(t)) return true;
+  const ws = t.trim().split(" ").filter(w => w.length > 2); return ws.length > 0 && ws.every(w => e._t.includes(" " + w + " ") || e._t.includes(" " + w + "s "));
 }
-function thumbOf(e) { return /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img; }
+const allTerms = () => [...new Set((R.beats || []).flatMap(b => b.queries || []))];
+function libFor(term) {
+  if (term === "*") return R.lib.filter(e => allTerms().some(t => matches(t, e)));
+  if (term === "gifs") return R.lib.filter(isGif);
+  if (term === "all") return R.lib.slice();
+  if (term === "picked") { const f = new Set(R.picks.pool.map(p => p.file)); return R.lib.filter(e => f.has(e.file)); }
+  return R.lib.filter(e => matches(term, e));
+}
+function renderTerms() {
+  const pickedBy = {}; R.picks.pool.forEach(p => pickedBy[p.term] = (pickedBy[p.term] || 0) + 1);
+  const row = (term, label) => { const n = libFor(term).length;
+    return `<div class="t${term === R.term ? " on" : ""}${n ? "" : " zero"}" data-t="${esc(term)}"><span>${esc(label || term)}</span><em>${n}</em>${pickedBy[term] ? `<i>✓${pickedBy[term]}</i>` : ""}${["*", "picked", "gifs", "all"].includes(term) ? "" : `<b data-w="${esc(term)}">wall</b>`}</div>`; };
+  let h = row("picked", `★ picked (${R.picks.pool.length})`) + row("*", "everything that matches") + row("gifs", "all your GIFs") + row("all", "whole library");
+  for (const b of R.beats || []) h += `<h4>${esc(b.beat)}</h4>` + (b.queries || []).map(q => row(q)).join("");
+  $("rterms").innerHTML = h;
+  $("rterms").querySelectorAll(".t").forEach(x => x.onclick = ev => {
+    if (ev.target.dataset.w) { $("reel").classList.remove("on"); $("q").value = ev.target.dataset.w; renderChips(); search(); return; }
+    R.term = x.dataset.t; renderReel(); $("rgrid").scrollTop = 0; });
+}
+// GIFs: a small animated copy while the tile is on screen, the still frame otherwise
+const gifSmall = u => { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
+  return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 240, fit: "inside", withoutEnlargement: true } } })); };
+const stillOf = e => /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img;
+const rio = new IntersectionObserver(es => es.forEach(x => { const im = x.target.querySelector("img"), e = x.target._e; if (!im || !e) return;
+  const want = x.isIntersecting ? gifSmall(e.img) : stillOf(e); if (im.src !== want) im.src = want; }), { root: null, rootMargin: "100px" });
 function renderReel() {
-  const beats = R.beats || [];
-  $("rbeats").innerHTML = beats.map((b, i) => `<button data-i="${i}" class="${i === R.cur ? "on" : ""}">${i + 1}. ${b.beat.length > 22 ? b.beat.slice(0, 22) + "…" : b.beat}<i>${(R.picks[b.beat] || []).length || ""}</i></button>`).join("");
-  $("rbeats").querySelectorAll("button").forEach(x => x.onclick = () => { R.cur = +x.dataset.i; renderReel(); $("rgrid").scrollTop = 0; });
-  const b = beats[R.cur]; if (!b) return;
-  $("rbeat").textContent = `${R.cur + 1}. ${b.beat}`;
-  const chosen = new Set(R.picks[b.beat] || []), q = $("rq").value;
-  const scored = R.lib.map(e => [e, scoreFor(b, e, q)]);
-  const match = scored.filter(([e, s]) => s > 0 || chosen.has(e.file)).sort((a, c) => (chosen.has(c[0].file) - chosen.has(a[0].file)) || c[1] - a[1]).map(x => x[0]);
-  const rest = q ? [] : scored.filter(([e, s]) => s === 0 && !chosen.has(e.file)).map(x => x[0]).slice(0, 600);
-  $("rinfo").textContent = `${chosen.size} picked for this beat · ${match.length} from your library match it${q ? "" : " · the rest of your library is below"}`;
-  const g = $("rgrid"); g.innerHTML = "";
-  const add = e => { const d = document.createElement("div"); if (chosen.has(e.file)) d.className = "on"; const im = new Image(); im.loading = "lazy"; im.referrerPolicy = "no-referrer"; im.src = thumbOf(e);
+  renderTerms();
+  const q = $("rq").value.trim(), picked = new Set(R.picks.pool.map(p => p.file));
+  const list = q ? R.lib.filter(e => matches(q, e)) : libFor(R.term);
+  list.sort((a, c) => isGif(c) - isGif(a));   // moving ones first
+  const term = q || (["*", "picked", "gifs", "all"].includes(R.term) ? "" : R.term);
+  $("rinfo").textContent = `${R.picks.pool.length} in your pool · ${list.length} shown${q ? ` for “${q}”` : R.term === "*" ? " (all terms)" : R.term === "picked" ? " (your picks)" : ` for “${R.term}”`} · tap to pick, sort later`;
+  const g = $("rgrid"); g.innerHTML = ""; rio.disconnect();
+  if (!list.length) { g.innerHTML = `<div class="sep">nothing in your library for this yet: tap “wall” next to the term to find some</div>`; return; }
+  for (const e of list.slice(0, 2500)) {
+    const d = document.createElement("div"); d._e = e; if (picked.has(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
+    const im = new Image(); im.loading = "lazy"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
-    d.onclick = () => { const l = R.picks[b.beat] = R.picks[b.beat] || []; const k = l.indexOf(e.file); if (k >= 0) l.splice(k, 1); else l.push(e.file); d.classList.toggle("on", k < 0);
-      LS.set("reelPicks:" + R.project, R.picks); savePicksSoon(); $("rbeats").querySelector(".on i").textContent = l.length || ""; $("rinfo").textContent = `${l.length} picked for this beat`; };
-    g.appendChild(d); };
-  match.forEach(add);
-  if (rest.length) { const sep = document.createElement("div"); sep.className = "sep"; sep.textContent = "rest of your library"; g.appendChild(sep); rest.forEach(add); }
+    d.onclick = () => { const k = R.picks.pool.findIndex(p => p.file === e.file);
+      if (k >= 0) R.picks.pool.splice(k, 1); else R.picks.pool.push({ file: e.file, term: term || "(browsing)" });
+      d.classList.toggle("on", k < 0); LS.set("reelPool:" + R.project, R.picks.pool); savePicksSoon(); renderTerms();
+      $("rinfo").textContent = `${R.picks.pool.length} in your pool`; };
+    g.appendChild(d); if (isGif(e)) rio.observe(d);
+  }
 }
 let pickTimer; function savePicksSoon() { clearTimeout(pickTimer); pickTimer = setTimeout(savePicks, 1500); }
 async function savePicks() {
