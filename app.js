@@ -60,7 +60,7 @@ const S = {
     const j = await r.json();
     const title = (ch.title || "").trim();
     const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: b.image.display.url, anim: gifOnly ? b.image.original.url : "", img: b.image.original.url,
+    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: isGif(b) ? arenaStill(b.image.original.url) : b.image.display.url, anim: gifOnly ? b.image.original.url : "", img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
@@ -150,12 +150,20 @@ function resetWall() {
   cols = Array.from({ length: n }, () => { const c = document.createElement("div"); c.className = "col"; w.appendChild(c); return c; });
 }
 const shortest = () => cols.reduce((a, c) => c.offsetHeight < a.offsetHeight ? c : a, cols[0]);
+// Are.na serves GIFs only at full size (often 5-10 MB). Its image service makes a small still JPEG of the first frame.
+function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
+  return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 360, fit: "inside" }, toFormat: "jpeg" } })); }
 // GIF mode: a card only plays its GIF while it's on screen (and at most 6 at once); off screen it goes back to the still frame
-const playing = new Set();
-const gifIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target;
-  if (e.isIntersecting && e.intersectionRatio > .35) { if (playing.size >= 6) { const old = playing.values().next().value; old._im.src = old._still; playing.delete(old); }
-    d._im.src = d._anim; playing.add(d); }
-  else if (playing.has(d)) { d._im.src = d._still; playing.delete(d); } } }, { threshold: [0, .35, .7] });
+const playing = new Set(), visible = new Map(); let scrollT = 0;
+// GIFs never start while you scroll (decoding big GIFs is what made scrolling stutter): when you stop, the 3 most visible play
+function pickPlaying() {
+  const best = [...visible.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(x => x[0]);
+  for (const d of [...playing]) if (!best.includes(d)) { d._im.src = d._still; playing.delete(d); }
+  for (const d of best) if (!playing.has(d)) { d._im.src = d._anim; playing.add(d); }
+}
+addEventListener("scroll", () => { clearTimeout(scrollT); scrollT = setTimeout(pickPlaying, 350); }, { passive: true });
+const gifIO = new IntersectionObserver(es => { for (const e of es) { if (e.isIntersecting) visible.set(e.target, e.intersectionRatio); else { visible.delete(e.target); if (playing.has(e.target)) { e.target._im.src = e.target._still; playing.delete(e.target); } } }
+  clearTimeout(scrollT); scrollT = setTimeout(pickPlaying, 350); }, { threshold: [0, .25, .5, .75, 1] });
 function card(it) {
   const d = document.createElement("div"); d.className = "it";
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
