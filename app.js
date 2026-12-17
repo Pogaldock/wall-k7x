@@ -159,11 +159,11 @@ function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/
 // GIFs (main wall AND reel mode): only tiles on screen play (max 24); the rest show their still frame.
 // Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
 // so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
-const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "" };
-const BUILD = "1797516766";
+const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "", ok: 0, fail: 0 };
+const BUILD = "1797516932";
 // tiny status bottom-left: build, decoder support, playing tiles, frames drawn, last error (so a phone screenshot tells us what's wrong)
 setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
-  el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr${GP.err ? " · " + GP.err : ""}`; }, 1000);
+  el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr · dl ${GP.ok}✓ ${GP.fail}✗${GP.err ? " · " + GP.err : ""}`; }, 1000);
 const gifCache = new Map();   // url -> Promise<ArrayBuffer>, so scrolling back doesn't download again
 // Fallback when the browser's ImageDecoder can't read a GIF (Chrome on some Android phones): decode it in JavaScript (gifuct-js)
 let gifuct = null;
@@ -185,9 +185,11 @@ async function playWithGifuct(d, run, buf) {
 let gifActive = 0; const gifWait = [];
 async function slot() { if (gifActive >= 4) await new Promise(r => gifWait.push(r)); gifActive++; }
 function unslot() { gifActive--; const r = gifWait.shift(); r && r(); }
-async function getGif(small, orig) {
-  const tryOne = async u => { await slot(); try { const r = await fetch(u, { referrerPolicy: "no-referrer" }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.arrayBuffer(); } finally { unslot(); } };
-  if (!GP.smallDown) { try { return await tryOne(small); } catch (e) { GP.smallDown = true; GP.err = "resize " + (e.message || e).slice(0, 20); } }
+async function getGif(small, orig) {   // small copy first (twice), the big original only for that one tile if the small copy keeps failing
+  const tryOne = async u => { await slot(); try { const r = await fetch(u, { referrerPolicy: "no-referrer", cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); const b = await r.arrayBuffer(); GP.ok++; return b; } catch (e) { GP.fail++; GP.err = String(e.message || e).slice(0, 24); throw e; } finally { unslot(); } };
+  try { return await tryOne(small); } catch (e) {}
+  await new Promise(r => setTimeout(r, 800));
+  try { return await tryOne(small); } catch (e) {}
   return tryOne((orig || small).split("?")[0]);
 }
 async function gifStart(d) {
@@ -195,7 +197,7 @@ async function gifStart(d) {
     if (!gifCache.has(d._anim)) gifCache.set(d._anim, getGif(d._anim, d._orig));
     const buf = await gifCache.get(d._anim); if (d._run !== run) return;
     if (!("ImageDecoder" in window) || GP.noDecoder) return await playWithGifuct(d, run, buf);
-    let dec; try { dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; } catch (e) { GP.noDecoder = true; GP.err = "js decoder"; return await playWithGifuct(d, run, buf); }
+    let dec; try { dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; } catch (e) { GP.noDecoder = true; return await playWithGifuct(d, run, buf); }
     const n = dec.tracks.selectedTrack.frameCount;
     const cv = document.createElement("canvas"); cv.className = "gifcv"; const cx = cv.getContext("2d"); d.append(cv); run.cv = cv; run.dec = dec;
     let i = 0;
