@@ -160,7 +160,7 @@ function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/
 // Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
 // so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
 const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "" };
-const BUILD = "1797516363";
+const BUILD = "1797516766";
 // tiny status bottom-left: build, decoder support, playing tiles, frames drawn, last error (so a phone screenshot tells us what's wrong)
 setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
   el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr${GP.err ? " · " + GP.err : ""}`; }, 1000);
@@ -181,9 +181,18 @@ async function playWithGifuct(d, run, buf) {
     await new Promise(r => setTimeout(r, Math.max(20, f.delay || 100))); i = (i + 1) % frames.length;
   }
 }
+// downloads: 4 at a time (the resize service blocks a phone that asks for hundreds at once); if the small copy fails, use the original file
+let gifActive = 0; const gifWait = [];
+async function slot() { if (gifActive >= 4) await new Promise(r => gifWait.push(r)); gifActive++; }
+function unslot() { gifActive--; const r = gifWait.shift(); r && r(); }
+async function getGif(small, orig) {
+  const tryOne = async u => { await slot(); try { const r = await fetch(u, { referrerPolicy: "no-referrer" }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.arrayBuffer(); } finally { unslot(); } };
+  if (!GP.smallDown) { try { return await tryOne(small); } catch (e) { GP.smallDown = true; GP.err = "resize " + (e.message || e).slice(0, 20); } }
+  return tryOne((orig || small).split("?")[0]);
+}
 async function gifStart(d) {
   const run = d._run = {}; try {
-    if (!gifCache.has(d._anim)) gifCache.set(d._anim, fetch(d._anim, { referrerPolicy: "no-referrer" }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }));
+    if (!gifCache.has(d._anim)) gifCache.set(d._anim, getGif(d._anim, d._orig));
     const buf = await gifCache.get(d._anim); if (d._run !== run) return;
     if (!("ImageDecoder" in window) || GP.noDecoder) return await playWithGifuct(d, run, buf);
     let dec; try { dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; } catch (e) { GP.noDecoder = true; GP.err = "js decoder"; return await playWithGifuct(d, run, buf); }
@@ -196,7 +205,7 @@ async function gifStart(d) {
       cx.drawImage(image, 0, 0); GP.drawn++; const ms = Math.max(20, (image.duration || 100000) / 1000); image.close();
       i = (i + 1) % Math.max(1, n); await new Promise(r => setTimeout(r, ms));
     }
-  } catch (e) { GP.err = String(e && e.message || e).slice(0, 40); if (d._run === run) d._im.src = d._anim; }   // decoding failed: fall back to the plain GIF
+  } catch (e) { GP.err = String(e && e.message || e).slice(0, 40); if (d._run === run) d._im.src = (d._orig || d._anim); }   // decoding failed: fall back to the plain GIF
 }
 function gifStop(d) { const r = d._run; d._run = null; if (r) { r.cv && r.cv.remove(); try { r.dec && r.dec.close(); } catch (e) {} } if (d._im.src !== d._still) d._im.src = d._still; }
 function gpUpdate() {
@@ -213,7 +222,7 @@ function card(it) {
   x.onclick = e => { e.stopPropagation(); if (forYou) fy.less(it); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
   const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
   d.append(im, x, s);
-  if (it.anim) { d._still = it.thumb; d._anim = it.anim; d._im = im; gifIO.observe(d); }
+  if (it.anim) { d._still = it.thumb; d._anim = it.anim; d._orig = it.img; d._im = im; gifIO.observe(d); }
   d.onclick = () => {
     if (d.classList.contains("kept")) {                      // second tap: un-keep (only if not synced yet)
       const i = queue.findIndex(k => k.img === it.img);
@@ -532,7 +541,7 @@ function renderReel() {
   for (const e of list.slice(0, 2500)) {
     const d = document.createElement("div"); d._e = e; if (whereIs(e.file)) d.classList.add("on"); if (isGif(e)) d.classList.add("gif");
     const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.draggable = false; im.src = stillOf(e);
-    if (isGif(e)) { d._im = im; d._still = stillOf(e); d._anim = gifSmall(e.img); }
+    if (isGif(e)) { d._im = im; d._still = stillOf(e); d._anim = gifSmall(e.img); d._orig = e.img; }
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
     let hold = null, sx = 0, sy = 0, dragged = false;
     d.onpointerdown = ev => { sx = ev.clientX; sy = ev.clientY; dragged = false; hold = setTimeout(() => { dragged = true; startDrag(d, e, sx, sy); }, 250); };
