@@ -155,9 +155,9 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 360, fit: "inside" }, toFormat: "jpeg" } })); }
 // GIF mode: a card only plays its GIF while it's on screen (and at most 6 at once); off screen it goes back to the still frame
 const playing = new Set(), visible = new Map(); let scrollT = 0;
-// GIFs never start while you scroll (decoding big GIFs is what made scrolling stutter): when you stop, the 3 most visible play
+// GIFs never start while you scroll (decoding big GIFs is what made scrolling stutter): when you stop, everything on screen plays
 function pickPlaying() {
-  const best = [...visible.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(x => x[0]);
+  const best = [...visible.entries()].filter(x => x[1] > 0.15).map(x => x[0]);
   for (const d of [...playing]) if (!best.includes(d)) { d._im.src = d._still; playing.delete(d); }
   for (const d of best) if (!playing.has(d)) { d._im.src = d._anim; playing.add(d); }
 }
