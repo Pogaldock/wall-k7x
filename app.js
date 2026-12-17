@@ -60,7 +60,7 @@ const S = {
     const j = await r.json();
     const title = (ch.title || "").trim();
     const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: isGif(b) ? arenaStill(b.image.original.url) : b.image.display.url, anim: gifOnly ? b.image.original.url : "", img: b.image.original.url,
+    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: isGif(b) ? arenaStill(b.image.original.url) : b.image.display.url, anim: gifOnly ? arenaSmallGif(b.image.original.url) : "", img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
@@ -153,17 +153,15 @@ const shortest = () => cols.reduce((a, c) => c.offsetHeight < a.offsetHeight ? c
 // Are.na serves GIFs only at full size (often 5-10 MB). Its image service makes a small still JPEG of the first frame.
 function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 360, fit: "inside" }, toFormat: "jpeg" } })); }
+// The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
+function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
+  return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 400, fit: "inside", withoutEnlargement: true } } })); }
 // GIF mode: a card only plays its GIF while it's on screen (and at most 6 at once); off screen it goes back to the still frame
-const playing = new Set(), visible = new Map(); let scrollT = 0;
-// GIFs never start while you scroll (decoding big GIFs is what made scrolling stutter): when you stop, everything on screen plays
-function pickPlaying() {
-  const best = [...visible.entries()].filter(x => x[1] > 0.15).map(x => x[0]);
-  for (const d of [...playing]) if (!best.includes(d)) { d._im.src = d._still; playing.delete(d); }
-  for (const d of best) if (!playing.has(d)) { d._im.src = d._anim; playing.add(d); }
-}
-addEventListener("scroll", () => { clearTimeout(scrollT); scrollT = setTimeout(pickPlaying, 350); }, { passive: true });
-const gifIO = new IntersectionObserver(es => { for (const e of es) { if (e.isIntersecting) visible.set(e.target, e.intersectionRatio); else { visible.delete(e.target); if (playing.has(e.target)) { e.target._im.src = e.target._still; playing.delete(e.target); } } }
-  clearTimeout(scrollT); scrollT = setTimeout(pickPlaying, 350); }, { threshold: [0, .25, .5, .75, 1] });
+const playing = new Set();
+// small animated copies play whenever they are on screen (or about to be), also while scrolling; far off screen they go back to the still
+const gifIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target;
+  if (e.isIntersecting) { if (!playing.has(d)) { d._im.src = d._anim; playing.add(d); } }
+  else if (playing.has(d)) { d._im.src = d._still; playing.delete(d); } } }, { rootMargin: "400px 0px" });
 function card(it) {
   const d = document.createElement("div"); d.className = "it";
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
