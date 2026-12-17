@@ -416,9 +416,10 @@ function scoreFor(beat, e, extra) {
 function thumbOf(e) { return /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img; }
 function renderReel() {
   const beats = R.beats || [];
-  $("rbeats").innerHTML = beats.map((b, i) => `<button data-i="${i}" class="${i === R.cur ? "on" : ""}">${i + 1}. ${b.beat}<i>${(R.picks[b.beat] || []).length || ""}</i></button>`).join("");
+  $("rbeats").innerHTML = beats.map((b, i) => `<button data-i="${i}" class="${i === R.cur ? "on" : ""}">${i + 1}. ${b.beat.length > 22 ? b.beat.slice(0, 22) + "…" : b.beat}<i>${(R.picks[b.beat] || []).length || ""}</i></button>`).join("");
   $("rbeats").querySelectorAll("button").forEach(x => x.onclick = () => { R.cur = +x.dataset.i; renderReel(); $("rgrid").scrollTop = 0; });
   const b = beats[R.cur]; if (!b) return;
+  $("rbeat").textContent = `${R.cur + 1}. ${b.beat}`;
   const chosen = new Set(R.picks[b.beat] || []), q = $("rq").value;
   const scored = R.lib.map(e => [e, scoreFor(b, e, q)]);
   const match = scored.filter(([e, s]) => s > 0 || chosen.has(e.file)).sort((a, c) => (chosen.has(c[0].file) - chosen.has(a[0].file)) || c[1] - a[1]).map(x => x[0]);
