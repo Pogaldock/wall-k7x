@@ -60,7 +60,7 @@ const S = {
     const j = await r.json();
     const title = (ch.title || "").trim();
     const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: isGif(b) ? arenaStill(b.image.original.url) : b.image.display.url, anim: gifOnly ? arenaSmallGif(b.image.original.url) : "", img: b.image.original.url,
+    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: !isGif(b) ? b.image.display.url : gifOnly ? gifSrc(b) : arenaStill(b.image.original.url), anim: "", img: b.image.original.url,
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
@@ -156,7 +156,12 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
 // The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
 function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 240, fit: "inside", withoutEnlargement: true } } })); }
-// GIFs (main wall AND reel mode), rebuilt 18 Dec 2026 for speed:
+// GIF wall (18 Dec 2026, back to the method that worked): each GIF is shown straight from Are.na's own file server, the
+// original file, like before 17 Dec. Their resize service (images.are.na) makes each new size on demand: 4-25 s the first
+// time, often fails (413/504), and a resized GIF is usually NOT smaller (905 KB original -> 980 KB at 400 px). So it is
+// only used for the rare huge GIF (over 4 MB), where a 240 px copy is worth the wait.
+const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.image.original.url) : b.image.original.url.split("?")[0];
+// Reel mode (your library), rebuilt 18 Dec 2026 for speed:
 // - a GIF that has a ready-made small looping video (gifv/, made by .github/workflows/gifv.yml) plays as <video>: tiny, instant, smooth
 // - any other GIF plays natively as <img>, from a 240px copy (half the weight of 400px), downloaded by the browser itself
 //   (parallel, kept in its cache, nothing re-downloaded when you scroll back), started ONE SCREEN AHEAD of where you are,
