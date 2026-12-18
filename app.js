@@ -155,67 +155,37 @@ function arenaStill(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.ex
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 360, fit: "inside" }, toFormat: "jpeg" } })); }
 // The same service also shrinks an animated GIF and keeps it animated: a 400px-wide copy is ~10x lighter to download and decode
 function arenaSmallGif(u) { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
-  return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 400, fit: "inside", withoutEnlargement: true } } })); }
-// GIFs (main wall AND reel mode): only tiles on screen play (max 24); the rest show their still frame.
-// Playback is done by the page itself: the GIF's frames are decoded (ImageDecoder) and drawn on a canvas over the tile,
-// so the phone browser's own GIF animation (which Chrome on Android freezes under memory pressure) is never relied on.
-const GP = { max: 24, on: new Set(), vis: new Set(), drawn: 0, err: "", ok: 0, fail: 0 };
-const BUILD = "1797516932";
-// tiny status bottom-left: build, decoder support, playing tiles, frames drawn, last error (so a phone screenshot tells us what's wrong)
+  return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 240, fit: "inside", withoutEnlargement: true } } })); }
+// GIFs (main wall AND reel mode), rebuilt 18 Dec 2026 for speed:
+// - a GIF that has a ready-made small looping video (gifv/, made by .github/workflows/gifv.yml) plays as <video>: tiny, instant, smooth
+// - any other GIF plays natively as <img>, from a 240px copy (half the weight of 400px), downloaded by the browser itself
+//   (parallel, kept in its cache, nothing re-downloaded when you scroll back), started ONE SCREEN AHEAD of where you are,
+//   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
+// - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
+const GP = { max: 30, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
+const BUILD = "1797579000";
+let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
+const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
-  el.textContent = `b${BUILD.slice(-4)} · ${"ImageDecoder" in window ? "dec" : "img"} · ${GP.on.size}/${GP.vis.size} on · ${GP.drawn} fr · dl ${GP.ok}✓ ${GP.fail}✗${GP.err ? " · " + GP.err : ""}`; }, 1000);
-const gifCache = new Map();   // url -> Promise<ArrayBuffer>, so scrolling back doesn't download again
-// Fallback when the browser's ImageDecoder can't read a GIF (Chrome on some Android phones): decode it in JavaScript (gifuct-js)
-let gifuct = null;
-async function playWithGifuct(d, run, buf) {
-  gifuct = gifuct || import("https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm");
-  const { parseGIF, decompressFrames } = await gifuct; const gif = parseGIF(buf), frames = decompressFrames(gif, true); if (!frames.length || d._run !== run) return;
-  const W = gif.lsd.width, H = gif.lsd.height, cv = document.createElement("canvas"); cv.width = W; cv.height = H; cv.className = "gifcv";
-  const cx = cv.getContext("2d"), pc = document.createElement("canvas"), px = pc.getContext("2d"); d.append(cv); run.cv = cv;
-  let i = 0, prev = null;
-  while (d._run === run) {
-    const f = frames[i];
-    if (prev && prev.disposalType === 2) cx.clearRect(prev.dims.left, prev.dims.top, prev.dims.width, prev.dims.height);
-    pc.width = f.dims.width; pc.height = f.dims.height; px.putImageData(new ImageData(f.patch, f.dims.width, f.dims.height), 0, 0);
-    cx.drawImage(pc, f.dims.left, f.dims.top); GP.drawn++; prev = f;
-    await new Promise(r => setTimeout(r, Math.max(20, f.delay || 100))); i = (i + 1) % frames.length;
+  el.textContent = `b${BUILD.slice(-4)} · ${GP.on.size}/${GP.vis.size} on · ${GP.vid} video · ${GP.ok}✓ ${GP.fail}✗ · ${Object.keys(GIFV).length} ready${GP.err ? " · " + GP.err : ""}`; }, 1000);
+const loaded = new Map();   // anim url -> Promise<bool> (fully downloaded and decodable)
+function preload(u) { if (!loaded.has(u)) loaded.set(u, new Promise(res => { const im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async";
+  im.onload = () => { GP.ok++; res(true); }; im.onerror = () => { GP.fail++; GP.err = "a GIF failed"; loaded.delete(u); res(false); }; im.src = u; })); return loaded.get(u); }
+function gifStart(d) {
+  const id = arenaIdOf(d._orig || d._anim);
+  if (id && GIFV[id]) {   // ready-made video
+    if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; v.src = "gifv/" + GIFV[id]; d._vid = v; }
+    if (!d._vid.isConnected) d.append(d._vid); d._vid.play().catch(() => {}); GP.vid++; return;
   }
+  const want = d._anim; preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) d._im.src = want; });
 }
-// downloads: 4 at a time (the resize service blocks a phone that asks for hundreds at once); if the small copy fails, use the original file
-let gifActive = 0; const gifWait = [];
-async function slot() { if (gifActive >= 4) await new Promise(r => gifWait.push(r)); gifActive++; }
-function unslot() { gifActive--; const r = gifWait.shift(); r && r(); }
-async function getGif(small, orig) {   // small copy first (twice), the big original only for that one tile if the small copy keeps failing
-  const tryOne = async u => { await slot(); try { const r = await fetch(u, { referrerPolicy: "no-referrer", cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); const b = await r.arrayBuffer(); GP.ok++; return b; } catch (e) { GP.fail++; GP.err = String(e.message || e).slice(0, 24); throw e; } finally { unslot(); } };
-  try { return await tryOne(small); } catch (e) {}
-  await new Promise(r => setTimeout(r, 800));
-  try { return await tryOne(small); } catch (e) {}
-  return tryOne((orig || small).split("?")[0]);
-}
-async function gifStart(d) {
-  const run = d._run = {}; try {
-    if (!gifCache.has(d._anim)) gifCache.set(d._anim, getGif(d._anim, d._orig));
-    const buf = await gifCache.get(d._anim); if (d._run !== run) return;
-    if (!("ImageDecoder" in window) || GP.noDecoder) return await playWithGifuct(d, run, buf);
-    let dec; try { dec = new ImageDecoder({ data: buf, type: "image/gif" }); await dec.tracks.ready; } catch (e) { GP.noDecoder = true; return await playWithGifuct(d, run, buf); }
-    const n = dec.tracks.selectedTrack.frameCount;
-    const cv = document.createElement("canvas"); cv.className = "gifcv"; const cx = cv.getContext("2d"); d.append(cv); run.cv = cv; run.dec = dec;
-    let i = 0;
-    while (d._run === run) {
-      const { image } = await dec.decode({ frameIndex: i }); if (d._run !== run) { image.close(); break; }
-      if (cv.width !== image.displayWidth) { cv.width = image.displayWidth; cv.height = image.displayHeight; }
-      cx.drawImage(image, 0, 0); GP.drawn++; const ms = Math.max(20, (image.duration || 100000) / 1000); image.close();
-      i = (i + 1) % Math.max(1, n); await new Promise(r => setTimeout(r, ms));
-    }
-  } catch (e) { GP.err = String(e && e.message || e).slice(0, 40); if (d._run === run) d._im.src = (d._orig || d._anim); }   // decoding failed: fall back to the plain GIF
-}
-function gifStop(d) { const r = d._run; d._run = null; if (r) { r.cv && r.cv.remove(); try { r.dec && r.dec.close(); } catch (e) {} } if (d._im.src !== d._still) d._im.src = d._still; }
+function gifStop(d) { if (d._vid) { d._vid.pause(); d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } if (d._im.src !== d._still) d._im.src = d._still; }
 function gpUpdate() {
   for (const d of [...GP.vis]) if (!d.isConnected) GP.vis.delete(d);
   for (const d of [...GP.on]) if (!GP.vis.has(d)) { gifStop(d); GP.on.delete(d); }
   for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); } }
 }
-const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { threshold: 0.3 });
+const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
 function card(it) {
   const d = document.createElement("div"); d.className = "it";
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
