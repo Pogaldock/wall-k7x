@@ -538,3 +538,47 @@ async function savePicks() {
 }
 $("reelBtn").onclick = openReel; $("rclose").onclick = () => $("reel").classList.remove("on");
 let rqT; $("rq").addEventListener("input", () => { clearTimeout(rqT); rqT = setTimeout(renderReel, 250); });
+
+// ---------- library tab: browse everything you've kept, tap to pick, copy the list to paste to Claude ----------
+// Copies one line per image: its library path (folder/file), which Claude can find in Drive and the library index.
+const LB = { lib: null, sel: LS.get("libSel", []) };
+async function openLib() {
+  if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (the library tab reads your library)"; return; }
+  $("libv").classList.add("on");
+  if (!LB.lib) {
+    $("linfo").textContent = "loading your library…";
+    try {
+      LB.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
+      const seen = new Set(); LB.lib = LB.lib.filter(e => { const k = e.folder + "/" + e.file; if (seen.has(k)) return false; seen.add(k); return true; });
+      LB.lib.forEach(e => e._t = " " + [e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
+      LB.lib.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
+    } catch (e) { $("linfo").textContent = "couldn't load: " + e.message; return; }
+  }
+  renderLib();
+}
+const refOf = e => e.folder + "/" + e.file;
+function libCount() { $("lcount").textContent = LB.sel.length ? `${LB.sel.length} picked` : "tap images to pick them"; LS.set("libSel", LB.sel); }
+function renderLib() {
+  const q = $("lq").value.trim(); const list = q ? LB.lib.filter(e => matches(q, e)) : LB.lib;
+  $("linfo").textContent = `${list.length} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first`;
+  const g = $("lgrid"); g.innerHTML = "";
+  for (const e of list.slice(0, 3000)) {
+    const d = document.createElement("div"), r = refOf(e), n = LB.sel.indexOf(r);
+    if (n >= 0) { d.classList.add("on"); d.dataset.n = n + 1; } if (isGif(e)) d.classList.add("gif");
+    const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
+    im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
+    d.onclick = () => { const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
+    d._r = r; g.appendChild(d);
+  }
+  libCount();
+}
+function renderNums() { $("lgrid").querySelectorAll("div").forEach(d => { const n = LB.sel.indexOf(d._r); d.classList.toggle("on", n >= 0); if (n >= 0) d.dataset.n = n + 1; }); }
+$("libBtn").onclick = openLib; $("lclose").onclick = () => $("libv").classList.remove("on");
+$("lclear").onclick = () => { LB.sel = []; renderNums(); libCount(); };
+$("lcopy").onclick = async () => {
+  if (!LB.sel.length) { toast("pick some images first"); return; }
+  const text = "refs from my wall library:\n" + LB.sel.join("\n");
+  try { await navigator.clipboard.writeText(text); toast(`copied ${LB.sel.length} refs`); }
+  catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`copied ${LB.sel.length} refs`); }
+};
+let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => LB.lib && renderLib(), 250); });
