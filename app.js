@@ -64,6 +64,22 @@ const S = {
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
+  // Surprise: a random page of a board from the pool (good boards to start with + boards discovered on the way)
+  surprise: { label: "Are.na", page: {}, async fetch(slug) {
+    const n = SUR.len[slug], pages = n ? Math.max(1, Math.ceil(n / 30)) : 4, pg = 1 + Math.floor(Math.random() * pages);
+    let r = await arena(`https://api.are.na/v2/channels/${slug}/contents?per=30&page=${pg}`);
+    if (!r.ok) throw new Error("Are.na " + r.status);
+    let j = await r.json();
+    if (!(j.contents || []).length && pg > 1) { SUR.len[slug] = 30; j = await (await arena(`https://api.are.na/v2/channels/${slug}/contents?per=30&page=1`)).json(); }
+    if (j.length) SUR.len[slug] = j.length;
+    const title = (j.title || slug).trim();
+    const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
+    const out = (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: !isGif(b) ? b.image.display.url : gifOnly ? gifSrc(b) : arenaStill(b.image.original.url), anim: "", img: b.image.original.url,
+      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
+      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
+    for (let i = out.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [out[i], out[k]] = [out[k], out[i]]; }
+    return out.slice(0, 14);
+  }},
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
     const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&` + (q.startsWith("@") ? `creator=${encodeURIComponent(q.slice(1))}` : `q=${encodeURIComponent(q)}`));
     if (r.status === 401) throw new Error("Flickr: asked for too many at once");
@@ -192,7 +208,7 @@ function gpUpdate() {
 }
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
 function card(it) {
-  const d = document.createElement("div"); d.className = "it";
+  const d = document.createElement("div"); d.className = "it"; if (it.arenaId) d.dataset.arena = it.arenaId;
   const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
   im.onerror = () => { if (im.src !== it.img) im.src = it.img; else d.remove(); };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
@@ -235,10 +251,10 @@ setInterval(drain, 90);
 
 async function loadMore() {
   if (loading) return; loading = true;
-  const my = runId, qs = forYou ? [] : currentQueries(); let errs = [];
+  const my = runId, qs = (forYou || SUR.on) ? [] : currentQueries(); let errs = [];
   const batches = [];
-  const plan = (forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena");
-  if (my !== runId || (forYou && !plan.length)) { loading = false; return; }
+  const plan = (SUR.on ? SUR.seeds() : forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).filter(k => k !== "surprise").map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena" || k === "surprise");
+  if (my !== runId || ((forYou || SUR.on) && !plan.length)) { loading = false; return; }
   for (const [k, q] of plan) { const s = S[k];
     const id = k + "|" + q; if (exhausted[id]) continue;
     const p = (s.page[q] || 0) + 1; s.page[q] = p;
@@ -253,7 +269,7 @@ async function loadMore() {
   learnTags(mixed.filter(x => x.src === "Flickr"));
   add(mixed);
   $("status").textContent = `${seenNow.size} images` + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
-  $("more").textContent = batches.length || forYou ? "scroll for more" : "that's everything for these words";
+  $("more").textContent = batches.length || forYou || SUR.on ? "scroll for more" : "that's everything for these words";
   loading = false;
   // a site said "too busy": undo the page count for the failed sources and try again in a minute, without hammering it
   if (errs.length) {
@@ -265,7 +281,7 @@ async function loadMore() {
 }
 function search() {
   const qs = currentQueries(); if (!qs.length) return;
-  setForYou(false);
+  setForYou(false); if (SUR.on) setSurprise(false);
   runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
   LS.set("lastQ", $("q").value);
   resetWall(); loadMore();
@@ -341,6 +357,37 @@ $("ovcheck").onclick = async () => {
   catch (e) { $("ovstate").textContent = "Check failed: " + e.message; }
 };
 
+// ---------- surprise me ----------
+// Boards found by searching Are.na for photography/video looks (biggest, on-topic ones), then the feed wanders:
+// every few scrolls it takes an image on screen and adds the other boards it is saved on.
+const SUR = { on: false, n: 0, len: {}, used: new Map(),
+  pool: ["digicam-pix", "cyberdecks-digicams-tactile-devices-and-dead-gadgets", "my-digicam-archive", "rlm-vhs-collection", "vault-of-vhs-archive-ltr633prqkm",
+    "vhs-scans", "motion-yo-dml5knuq", "ernst-haas-wdgw9gqcsle", "on-the-go-2ntnngzbqgs", "frasurbane", "gen-x-soft-club", "cyber-gen-x-corporate",
+    "soft-countriana", "vectorheart-eqxlv27j7xo", "neo-gothic", "no-flash-pls", "qrarse-tyx0", "mason-lindroth-72-11", "post-literate-worlds", "photos-jpcxr6y-g58"],
+  seeds() {
+    this.n++;
+    const fresh = this.pool.filter(sl => !(this.n - (this.used.get(sl) || -99) < 5));
+    const from = fresh.length >= 3 ? fresh : this.pool, picked = new Set();
+    while (picked.size < Math.min(3, from.length)) picked.add(from[Math.floor(Math.random() * from.length)]);
+    for (const sl of picked) this.used.set(sl, this.n);
+    if (this.n % 3 === 0) this.discover();
+    return [...picked].map(sl => ["surprise", sl]);
+  },
+  async discover() {
+    const ids = [...document.querySelectorAll(".it[data-arena]")].map(d => d.dataset.arena); if (!ids.length) return;
+    const id = ids[Math.floor(Math.random() * ids.length)];
+    try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=20`)).json();
+      for (const c of j.channels || []) if (c.length >= 40 && c.status !== "private" && !FILLER.test((c.title || "").toLowerCase().trim()) && !this.pool.includes(c.slug)) { this.pool.push(c.slug); this.len[c.slug] = c.length; }
+    } catch (e) {}
+  }
+};
+function setSurprise(on) { SUR.on = on; $("sur").classList.toggle("on", on); if (on) { setForYou(false); $("q").value = ""; $("q").placeholder = "surprise me: scroll"; renderChips(); } }
+$("sur").onclick = () => {
+  if (SUR.on) return;
+  setSurprise(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
+  resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
+};
+
 // ---------- for you ----------
 // A feed built from everything you've kept: the labels in your library index (Flickr tags, Are.na board names,
 // your search words, photographers) are read into memory only, never saved on the phone or shown.
@@ -408,7 +455,7 @@ function setForYou(on) {
 }
 $("fy").onclick = () => {
   if (forYou) return;
-  setForYou(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
+  if (SUR.on) setSurprise(false); setForYou(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
   resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
 };
 
