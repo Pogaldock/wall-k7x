@@ -1,6 +1,15 @@
 // Wall (phone): Are.na + Flickr (via Openverse) in one scrolling wall.
 // Tap = keep (queued, synced to the private library repo). x = hide for good. Kept/hidden never show again.
 const $ = id => document.getElementById(id);
+// The page and this script can arrive from different moments (a browser can keep the page a few minutes): if the page is
+// older than the script, build the buttons the script needs instead of failing, so every other button keeps working.
+(() => {
+  const want = [["sur", "surprise"], ["fy", "for you"], ["gif", "GIF"], ["fold", "tags ▾"], ["reelBtn", "reel"], ["libBtn", "lib"], ["gear", "⚙"]];
+  let bar = document.querySelector(".tools");
+  if (!bar) { bar = document.createElement("div"); bar.className = "tools"; bar.style.cssText = "display:flex;gap:6px;padding-top:6px;overflow-x:auto";
+    const row = document.querySelector("header .row"); row.after(bar); }
+  for (const [id, label] of want) { let b = $(id); if (!b) { b = document.createElement("button"); b.id = id; b.textContent = label; } if (b.parentElement !== bar) bar.appendChild(b); }
+})();
 const LS = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
