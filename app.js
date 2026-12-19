@@ -103,6 +103,36 @@ const S = {
   }}
 };
 
+// ---------- surprise me (pool and picking; its button is wired further down) ----------
+const SUR = { on: false, n: 0, len: {}, used: new Map(), w: LS.get("surW", {}),
+  rate(sl, d) { this.w[sl] = Math.max(-.8, Math.min(6, (this.w[sl] || 0) + d)); LS.set("surW", this.w); if (d > 0 && !this.pool.includes(sl)) this.pool.push(sl); },
+  pool: ["digicam-pix", "cyberdecks-digicams-tactile-devices-and-dead-gadgets", "my-digicam-archive", "rlm-vhs-collection", "vault-of-vhs-archive-ltr633prqkm",
+    "vhs-scans", "motion-yo-dml5knuq", "ernst-haas-wdgw9gqcsle", "on-the-go-2ntnngzbqgs", "frasurbane", "gen-x-soft-club", "cyber-gen-x-corporate",
+    "soft-countriana", "vectorheart-eqxlv27j7xo", "neo-gothic", "no-flash-pls", "qrarse-tyx0", "mason-lindroth-72-11", "post-literate-worlds", "photos-jpcxr6y-g58"],
+  seeds() {
+    this.n++;
+    const fresh = this.pool.filter(sl => !(this.n - (this.used.get(sl) || -99) < 5));
+    const from = fresh.length >= 3 ? fresh : this.pool, picked = new Set();
+    // boards you keep from come up more, boards you hide from less (never zero: everything can still surprise you)
+    const wt = sl => Math.max(.2, 1 + (this.w[sl] || 0));
+    for (let guard = 0; picked.size < Math.min(3, from.length) && guard < 50; guard++) {
+      const tot = from.reduce((a, sl) => a + wt(sl), 0); let r = Math.random() * tot;
+      for (const sl of from) { r -= wt(sl); if (r <= 0) { picked.add(sl); break; } }
+    }
+    for (const sl of picked) this.used.set(sl, this.n);
+    if (this.n % 3 === 0) this.discover();
+    return [...picked].map(sl => ["surprise", sl]);
+  },
+  init() { for (const sl of LS.get("surPool", [])) if (!this.pool.includes(sl)) this.pool.push(sl); },
+  async discover() {
+    const ids = [...document.querySelectorAll(".it[data-arena]")].map(d => d.dataset.arena); if (!ids.length) return;
+    const id = ids[Math.floor(Math.random() * ids.length)];
+    try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=20`)).json();
+      for (const c of j.channels || []) if (c.length >= 40 && c.status !== "private" && !FILLER.test((c.title || "").toLowerCase().trim()) && !this.pool.includes(c.slug)) { this.pool.push(c.slug); this.len[c.slug] = c.length; LS.set("surPool", this.pool.slice(20)); }
+    } catch (e) {}
+  }
+};
+
 // Are.na: the names of all the boards an image is saved on = how other people labelled it
 async function boardsFor(id) {
   try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=50`)).json(); return (j.channels || []).map(c => (c.title || "").trim()).filter(Boolean); }
@@ -260,7 +290,11 @@ function drain() {
 setInterval(drain, 90);
 
 async function loadMore() {
-  if (loading) return; loading = true;
+  if (loading) { loadMore.pend = true; return; } loading = true;
+  try { await loadMoreInner(); } catch (e) { $("status").textContent = "loading failed: " + e.message; }
+  finally { loading = false; if (loadMore.pend) { loadMore.pend = false; setTimeout(loadMore, 0); } }
+}
+async function loadMoreInner() {
   const my = runId, qs = (forYou || SUR.on) ? [] : currentQueries(); let errs = [];
   const batches = [];
   const plan = (SUR.on ? SUR.seeds() : forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).filter(k => k !== "surprise").map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena" || k === "surprise");
@@ -370,34 +404,7 @@ $("ovcheck").onclick = async () => {
 // ---------- surprise me ----------
 // Boards found by searching Are.na for photography/video looks (biggest, on-topic ones), then the feed wanders:
 // every few scrolls it takes an image on screen and adds the other boards it is saved on.
-const SUR = { on: false, n: 0, len: {}, used: new Map(), w: LS.get("surW", {}),
-  rate(sl, d) { this.w[sl] = Math.max(-.8, Math.min(6, (this.w[sl] || 0) + d)); LS.set("surW", this.w); if (d > 0 && !this.pool.includes(sl)) this.pool.push(sl); },
-  pool: ["digicam-pix", "cyberdecks-digicams-tactile-devices-and-dead-gadgets", "my-digicam-archive", "rlm-vhs-collection", "vault-of-vhs-archive-ltr633prqkm",
-    "vhs-scans", "motion-yo-dml5knuq", "ernst-haas-wdgw9gqcsle", "on-the-go-2ntnngzbqgs", "frasurbane", "gen-x-soft-club", "cyber-gen-x-corporate",
-    "soft-countriana", "vectorheart-eqxlv27j7xo", "neo-gothic", "no-flash-pls", "qrarse-tyx0", "mason-lindroth-72-11", "post-literate-worlds", "photos-jpcxr6y-g58"],
-  seeds() {
-    this.n++;
-    const fresh = this.pool.filter(sl => !(this.n - (this.used.get(sl) || -99) < 5));
-    const from = fresh.length >= 3 ? fresh : this.pool, picked = new Set();
-    // boards you keep from come up more, boards you hide from less (never zero: everything can still surprise you)
-    const wt = sl => Math.max(.2, 1 + (this.w[sl] || 0));
-    for (let guard = 0; picked.size < Math.min(3, from.length) && guard < 50; guard++) {
-      const tot = from.reduce((a, sl) => a + wt(sl), 0); let r = Math.random() * tot;
-      for (const sl of from) { r -= wt(sl); if (r <= 0) { picked.add(sl); break; } }
-    }
-    for (const sl of picked) this.used.set(sl, this.n);
-    if (this.n % 3 === 0) this.discover();
-    return [...picked].map(sl => ["surprise", sl]);
-  },
-  init() { for (const sl of LS.get("surPool", [])) if (!this.pool.includes(sl)) this.pool.push(sl); },
-  async discover() {
-    const ids = [...document.querySelectorAll(".it[data-arena]")].map(d => d.dataset.arena); if (!ids.length) return;
-    const id = ids[Math.floor(Math.random() * ids.length)];
-    try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=20`)).json();
-      for (const c of j.channels || []) if (c.length >= 40 && c.status !== "private" && !FILLER.test((c.title || "").toLowerCase().trim()) && !this.pool.includes(c.slug)) { this.pool.push(c.slug); this.len[c.slug] = c.length; LS.set("surPool", this.pool.slice(20)); }
-    } catch (e) {}
-  }
-};
+
 SUR.init();
 function setSurprise(on) { SUR.on = on; $("sur").classList.toggle("on", on); if (on) { setForYou(false); $("q").value = ""; $("q").placeholder = "surprise me: scroll"; renderChips(); } }
 $("sur").onclick = () => {
