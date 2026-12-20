@@ -26,7 +26,18 @@ const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(st
 
 // ---------- your own free keys (stay only on this phone) ----------
 // Are.na: a personal key moves you from the guest limit (30 a minute, shared by your whole home connection) to 120 a minute on your account
-const arena = (url) => { const k = LS.get("arenaKey", ""); return fetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}); };
+// A dropped connection (phone switching mast or wifi, the page waking from the background) makes fetch fail outright with no
+// answer from the site. Those are almost always gone a second later, so try again quietly (after 1.5 s, then 4 s) before
+// showing anything. A real answer from the site (even "too many") is returned as it is, never retried here.
+async function netFetch(url, opts) {
+  for (let i = 0; ; i++) {
+    try { return await fetch(url, opts); }
+    catch (e) { if (i >= 2) throw e; if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
+      await new Promise(r => setTimeout(r, i ? 4000 : 1500)); }
+  }
+}
+const arena = (url) => { const k = LS.get("arenaKey", ""); return netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}).then(r => {
+  if (r.status === 429) throw new Error("Are.na: too many requests, wait a minute"); return r; }); };
 // Openverse: a registered app gets its own allowance instead of the anonymous 200 a day per connection.
 // Its access token expires, so the app asks for a fresh one with your app id + secret whenever needed.
 async function ovToken(force) {
@@ -43,8 +54,8 @@ async function ovToken(force) {
 }
 async function ov(url) {
   let tok = await ovToken();
-  let r = await fetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {});
-  if (r.status === 401 && tok) { tok = await ovToken(true); r = await fetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {}); }
+  let r = await netFetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {});
+  if (r.status === 401 && tok) { tok = await ovToken(true); r = await netFetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {}); }
   return r;
 }
 
@@ -93,7 +104,7 @@ const S = {
   flickr: { label: "Flickr", page: {}, async fetch(q, p) {
     const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&` + (q.startsWith("@") ? `creator=${encodeURIComponent(q.slice(1))}` : `q=${encodeURIComponent(q)}`));
     if (r.status === 401) throw new Error("Flickr: asked for too many at once");
-    if (r.status === 429) throw new Error("Flickr: too many searches, wait a minute");
+    if (r.status === 429) throw new Error(LS.get("ovId", "") ? "Flickr: too many searches, wait a minute" : "Flickr: daily limit for unregistered use reached (register Openverse in ⚙ to lift it)");
     if (!r.ok) throw new Error("Flickr " + r.status);
     const j = await r.json();
     // thumbnails straight from Flickr (small "_n" size) are much faster than the archive's thumbnail server
@@ -303,7 +314,7 @@ async function loadMoreInner() {
     const id = k + "|" + q; if (exhausted[id]) continue;
     const p = (s.page[q] || 0) + 1; s.page[q] = p;
     batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; })
-      .catch(e => { errs.push(s.label + (/fetch/i.test(e.message) ? " isn't answering right now (too busy), showing the rest" : ": " + e.message)); return []; }));
+      .catch(e => { errs.push(s.label + (/fetch/i.test(e.message) ? " couldn't be reached (connection dropped), showing the rest" : ": " + e.message)); return []; }));
   }
   const res = await Promise.all(batches);
   if (my !== runId) { loading = false; return; }
@@ -319,8 +330,10 @@ async function loadMoreInner() {
   if (errs.length) {
     for (const [k, q] of plan) { const s = S[k]; if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--; }
     clearTimeout(loadMore.retry);
-    loadMore.retry = setTimeout(() => { if (my === runId) loadMore(); }, 60000);
-    $("status").textContent += " · trying again in a minute";
+    const net = errs.some(e => /reached/.test(e)), again = () => { clearTimeout(loadMore.retry); if (my === runId) loadMore(); };
+    loadMore.retry = setTimeout(again, net ? 10000 : 60000);
+    if (net) { addEventListener("online", again, { once: true }); document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); }, { once: true }); }
+    $("status").textContent += net ? " · trying again in 10 s" : " · trying again in a minute";
   }
 }
 function search() {
