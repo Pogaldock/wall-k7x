@@ -114,6 +114,21 @@ const S = {
       page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
       arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
   }},
+  // For you, taste feed: images scored against your own picks by an image model (built on GitHub's machines, stored in your
+  // private repo as phone-picks/foryou.json, read with your key). Best first, with some randomness so every visit differs.
+  taste: { label: "For you", page: {}, items: null, at: 0, async fetch() {
+    if (!this.items) {
+      const r = await gh("contents/phone-picks/foryou.json", { headers: { Accept: "application/vnd.github.raw+json" } });
+      if (!r.ok) { this.items = []; return []; }
+      const j = await r.json(); this.items = (j.items || []).filter(it => !keptSet.has(it.img));
+      // keep the order roughly by score but shuffle within neighbourhoods of ~40, so it never repeats the same sequence
+      const a = this.items; for (let i = 0; i < a.length; i++) { const k = Math.min(a.length - 1, i + Math.floor(Math.random() * 40)); [a[i], a[k]] = [a[k], a[i]]; }
+    }
+    const out = this.items.slice(this.at, this.at + 18); this.at += 18;
+    return out.map(c => { const gif = /gif/i.test(c.ct || "") || /\.gif(\?|$)/i.test(c.img);
+      return { thumb: gif ? arenaStill(c.img) : c.thumb, anim: "", img: c.img, page: c.page, src: "Are.na", credit: c.credit || "", arenaId: c.id,
+        title: c.title || "", desc: "", tags: c.boardTitle ? [c.boardTitle] : [], board: c.board }; });
+  }},
   // Surprise: a random page of a board from the pool (good boards to start with + boards discovered on the way)
   surprise: { label: "Are.na", page: {}, async fetch(slug) {
     const n = SUR.len[slug], pages = n ? Math.max(1, Math.ceil(n / 30)) : 4, pg = 1 + Math.floor(Math.random() * pages);
@@ -338,7 +353,7 @@ async function loadMore() {
 async function loadMoreInner() {
   const my = runId, qs = (forYou || SUR.on) ? [] : currentQueries(); let errs = [];
   const batches = [];
-  const plan = (SUR.on ? SUR.seeds() : forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).filter(k => k !== "surprise").map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena" || k === "surprise");
+  const plan = (SUR.on ? SUR.seeds() : forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).filter(k => k !== "surprise" && k !== "taste").map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena" || k === "surprise");
   if (my !== runId || ((forYou || SUR.on) && !plan.length)) { loading = false; return; }
   for (const [k, q] of plan) { const s = S[k];
     const id = k + "|" + q; if (exhausted[id]) continue;
@@ -496,7 +511,8 @@ const fy = {
   },
   async seeds() {
     const w = await this.load(); this.n++;
-    if (!w.size) { $("status").textContent = "for you needs your GitHub key in ⚙ (to read your library)"; return []; }
+    const taste = S.taste.items === null || S.taste.at < S.taste.items.length ? [["taste", "feed"]] : [];   // the taste feed comes first while it lasts
+    if (!w.size) { $("status").textContent = "for you needs your GitHub key in ⚙ (to read your library)"; return taste; }
     // labels used in the last few scrolls rest for a bit, so the feed moves on
     const fresh = [...w].filter(([id]) => !(this.n - (this.used.get(id) || -99) < 4));
     const pool = fresh.length >= 6 ? fresh : [...w];
@@ -513,7 +529,7 @@ const fy = {
       else if (kind === "fl@") plan.push(["flickr", "@" + word]);
       else plan.push(["arena", word], ["flickr", word]);
     }
-    return plan;
+    return [...taste, ...plan.slice(0, taste.length ? 2 : plan.length)];   // with the taste feed: a little live searching on the side
   }
 };
 function setForYou(on) {
