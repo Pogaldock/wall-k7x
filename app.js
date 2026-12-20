@@ -43,8 +43,31 @@ async function whyFailed(url) {
   try { await fetch(new URL(url).origin + "/", { mode: "no-cors", cache: "no-store" }); return "NET:the site answered but refused (usually its rate limit for this connection)"; }
   catch (x) { return "NET:can't be reached from this phone (network, private DNS or an ad-blocker blocking it)"; }
 }
-const arena = (url) => { const k = LS.get("arenaKey", ""); return netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}).then(r => {
-  if (r.status === 429) throw new Error("Are.na: too many requests, wait a minute"); return r; }); };
+// Are.na sits behind Cloudflare, which sometimes refuses the phone's shared 5G address. Then the wall answers from its own
+// daily copy of the boards (feed/, built by a free GitHub job, served by GitHub), in the same shape as Are.na's answers.
+let arenaOff = 0;   // when Are.na last refused: skip it for 5 minutes and use the copy straight away
+const MIR = { idx: null, async index() { if (!this.idx) this.idx = fetch("feed/index.json").then(r => r.json()).catch(() => ({ channels: [] })); return this.idx; } };
+const jsonRes = o => new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
+async function arenaMirror(url) {
+  const u = new URL(url), path = u.pathname.replace(/^\/v2\//, ""), per = +(u.searchParams.get("per") || 30), page = +(u.searchParams.get("page") || 1);
+  let m = /^channels\/([^/]+)\/contents$/.exec(path);
+  if (m) { const r = await fetch("feed/ch/" + m[1] + ".json"); if (!r.ok) return jsonRes({ contents: [] });
+    const j = await r.json(); return jsonRes({ contents: j.contents.slice((page - 1) * per, page * per) }); }
+  if (/^search/.test(path)) {   // the copy's boards whose name, or the words that found them, match the search
+    const q = (u.searchParams.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean), { channels } = await MIR.index();
+    const score = c => q.filter(w => (c.title + " " + c.slug + " " + c.terms.join(" ")).toLowerCase().includes(w)).length;
+    return jsonRes({ channels: channels.map(c => [score(c), c]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).map(x => x[1]) }); }
+  return jsonRes({ channels: [], contents: [] });   // "which boards is this image in": not in the copy
+}
+const arena = async (url) => {
+  if (Date.now() - arenaOff < 300000) return arenaMirror(url);
+  const k = LS.get("arenaKey", "");
+  try { const r = await netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {});
+    if (r.status !== 429 && r.status < 500) return r; }
+  catch (e) { if (!/^NET:/.test(e.message)) throw e; }
+  arenaOff = Date.now(); viaMirror = true; return arenaMirror(url);
+};
+let viaMirror = false;
 // Openverse: a registered app gets its own allowance instead of the anonymous 200 a day per connection.
 // Its access token expires, so the app asks for a fresh one with your app id + secret whenever needed.
 async function ovToken(force) {
@@ -330,7 +353,7 @@ async function loadMoreInner() {
   for (let i = 0; any; i++) { any = false; for (const b of res) if (b[i]) { mixed.push(b[i]); any = true; } }
   learnTags(mixed.filter(x => x.src === "Flickr"));
   add(mixed);
-  $("status").textContent = `${seenNow.size} images` + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
+  $("status").textContent = `${seenNow.size} images` + (viaMirror ? " · Are.na refused this connection: showing the wall's own copy of its boards" : "") + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
   $("more").textContent = batches.length || forYou || SUR.on ? "scroll for more" : "that's everything for these words";
   loading = false;
   // a site said "too busy": undo the page count for the failed sources and try again in a minute, without hammering it
