@@ -4,13 +4,17 @@
 # Writes feed/index.json (boards: slug, title, length, terms that found it) and feed/ch/<slug>.json (first 100 blocks, slimmed).
 import json, os, time, urllib.request, urllib.parse
 UA = {"User-Agent": "SYMBIOZE-wall-mirror"}
+T0 = time.time(); BUDGET = 20 * 60   # stop safely before the job's 30-minute limit, keeping what was copied
+fails = 0
 def get(u):
-    for i in range(4):
+    global fails
+    if time.time() - T0 > BUDGET or fails > 25: return None    # out of time, or Are.na is refusing this machine: keep the rest as is
+    for i in range(2):
         try:
-            with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=40) as r: return json.load(r)
+            with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=15) as r: return json.load(r)
         except Exception as e:
-            print("retry", u, e); time.sleep(5 * (i + 1))
-    return None
+            print("retry", u, e); time.sleep(3)
+    fails += 1; return None
 cfg = json.load(open("feed/terms.json"))
 boards = {}
 for slug in cfg["seeds"]: boards[slug] = {"slug": slug, "terms": ["surprise"]}
@@ -36,8 +40,13 @@ for slug, b in boards.items():
     if out:
         json.dump({"contents": out}, open(f"feed/ch/{slug}.json", "w"), separators=(",", ":")); keep.add(slug)
     time.sleep(.4)
-for f in os.listdir("feed/ch"):
-    if f[:-5] not in keep: os.remove("feed/ch/" + f)
+old = {}
+try: old = {c["slug"]: c for c in json.load(open("feed/index.json"))["channels"]}
+except Exception: pass
+for slug in list(boards):   # boards that couldn't be refreshed this time keep their previous copy
+    if slug not in keep and slug in old and os.path.exists(f"feed/ch/{slug}.json"): boards[slug] = old[slug]; keep.add(slug)
+for slug, c in old.items():
+    if slug not in boards and os.path.exists(f"feed/ch/{slug}.json"): boards[slug] = c; keep.add(slug)
 idx = [b for b in boards.values() if b["slug"] in keep]
 json.dump({"built": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime()), "channels": idx}, open("feed/index.json", "w"), separators=(",", ":"))
 print(len(idx), "boards mirrored")

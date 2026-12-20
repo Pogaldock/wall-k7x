@@ -29,10 +29,10 @@ const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(st
 // A dropped connection (phone switching mast or wifi, the page waking from the background) makes fetch fail outright with no
 // answer from the site. Those are almost always gone a second later, so try again quietly (after 1.5 s, then 4 s) before
 // showing anything. A real answer from the site (even "too many") is returned as it is, never retried here.
-async function netFetch(url, opts) {
+async function netFetch(url, opts, tries = 3) {
   for (let i = 0; ; i++) {
     try { return await fetch(url, opts); }
-    catch (e) { if (i >= 2) throw new Error(await whyFailed(url)); if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
+    catch (e) { if (i >= tries - 1) throw new Error(await whyFailed(url)); if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
       await new Promise(r => setTimeout(r, i ? 4000 : 1500)); }
   }
 }
@@ -62,7 +62,7 @@ async function arenaMirror(url) {
 const arena = async (url) => {
   if (Date.now() - arenaOff < 300000) return arenaMirror(url);
   const k = LS.get("arenaKey", "");
-  try { const r = await netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {});
+  try { const r = await netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}, 2);   // one quick retry, then the copy
     if (r.status !== 429 && r.status < 500) return r; }
   catch (e) { if (!/^NET:/.test(e.message)) throw e; }
   arenaOff = Date.now(); viaMirror = true; return arenaMirror(url);
