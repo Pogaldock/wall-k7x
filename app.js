@@ -32,9 +32,16 @@ const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(st
 async function netFetch(url, opts) {
   for (let i = 0; ; i++) {
     try { return await fetch(url, opts); }
-    catch (e) { if (i >= 2) throw e; if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
+    catch (e) { if (i >= 2) throw new Error(await whyFailed(url)); if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
       await new Promise(r => setTimeout(r, i ? 4000 : 1500)); }
   }
+}
+// After the retries: tell apart "the site answered but refused" from "the site can't be reached from this phone".
+// A no-cors request needs no permission from the site, so it only fails when the site is truly unreachable.
+async function whyFailed(url) {
+  if (!navigator.onLine) return "NET:phone offline";
+  try { await fetch(new URL(url).origin + "/", { mode: "no-cors", cache: "no-store" }); return "NET:the site answered but refused (usually its rate limit for this connection)"; }
+  catch (x) { return "NET:can't be reached from this phone (network, private DNS or an ad-blocker blocking it)"; }
 }
 const arena = (url) => { const k = LS.get("arenaKey", ""); return netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}).then(r => {
   if (r.status === 429) throw new Error("Are.na: too many requests, wait a minute"); return r; }); };
@@ -314,7 +321,7 @@ async function loadMoreInner() {
     const id = k + "|" + q; if (exhausted[id]) continue;
     const p = (s.page[q] || 0) + 1; s.page[q] = p;
     batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; })
-      .catch(e => { errs.push(s.label + (/fetch/i.test(e.message) ? " couldn't be reached (connection dropped), showing the rest" : ": " + e.message)); return []; }));
+      .catch(e => { errs.push(s.label + (e.message.startsWith("NET:") ? " " + e.message.slice(4) + ", showing the rest" : /fetch/i.test(e.message) ? " couldn't be reached, showing the rest" : ": " + e.message)); return []; }));
   }
   const res = await Promise.all(batches);
   if (my !== runId) { loading = false; return; }
@@ -330,7 +337,7 @@ async function loadMoreInner() {
   if (errs.length) {
     for (const [k, q] of plan) { const s = S[k]; if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--; }
     clearTimeout(loadMore.retry);
-    const net = errs.some(e => /reached/.test(e)), again = () => { clearTimeout(loadMore.retry); if (my === runId) loadMore(); };
+    const net = errs.some(e => /reached|refused|offline/.test(e)), again = () => { clearTimeout(loadMore.retry); if (my === runId) loadMore(); };
     loadMore.retry = setTimeout(again, net ? 10000 : 60000);
     if (net) { addEventListener("online", again, { once: true }); document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); }, { once: true }); }
     $("status").textContent += net ? " · trying again in 10 s" : " · trying again in a minute";
