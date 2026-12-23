@@ -291,7 +291,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798061000";
+const BUILD = "1798062000";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -402,17 +402,20 @@ addEventListener("scroll", () => { if (innerHeight + scrollY > document.body.off
 const gh = (path, opt = {}) => fetch(`https://api.github.com/repos/${LS.get("repo", "Pogaldock/clip-fetch")}/${path}`,
   { ...opt, headers: { Authorization: "Bearer " + LS.get("tok", ""), Accept: "application/vnd.github+json", ...(opt.headers || {}) } });
 const b64 = s => btoa(unescape(encodeURIComponent(s)));
+let syncing = false;   // one sync at a time: two at once used to send the same batch twice and could drop picks made in between
 async function sync(quiet) {
+  if (syncing) { sync.again = true; return; }
   if (!queue.length) { if (!quiet) toast("nothing to sync"); return; }
   if (!LS.get("tok", "")) { if (!quiet) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first"; } return; }
-  const batch = queue.slice();
+  const batch = queue.slice(); syncing = true;
   const name = `phone-picks/inbox/${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
   try {
     const r = await gh(`contents/${name}`, { method: "PUT", body: JSON.stringify({ message: `phone picks: ${batch.length}`, content: b64(JSON.stringify(batch, null, 1)) }) });
     if (!r.ok) throw new Error("GitHub " + r.status);
-    queue = queue.slice(batch.length); for (const b of batch) known.add(key(b.img)); LS.set("known", [...known]); save();
+    { const sent = new Set(batch); queue = queue.filter(x => !sent.has(x)); } for (const b of batch) known.add(key(b.img)); LS.set("known", [...known]); save();
     toast(`synced ${batch.length}`); $("setmsg").textContent = `synced ${batch.length} to the library`;
   } catch (e) { if (!quiet) toast("sync failed: " + e.message); $("setmsg").textContent = "sync failed: " + e.message; }
+  finally { syncing = false; if (sync.again) { sync.again = false; if (queue.length >= 20) sync(true); } }
 }
 // pull the list of images the library already has (laptop picks + all syncs), so they never show up again
 async function pullKnown() {

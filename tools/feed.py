@@ -120,7 +120,7 @@ def judge(L):
     rnd=[(x,i) for x,i in zip(rnd,ims) if i is not None]; n=0
     for k in range(0,len(rnd),64):
         with torch.no_grad(): E=torch.nn.functional.normalize(M.encode_image(torch.stack([PRE(i) for _,i in rnd[k:k+64]])),dim=-1).numpy()
-        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1)/BAR[near];   # 1 = as close as your own picks of that kind bad=veto(E); cl=cliche(E)
+        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1)/BAR[near]; bad=veto(E); cl=cliche(E)
         for j,(x,im) in enumerate(rnd[k:k+64]):
             fit=s[j]>=BARS.get(x["src"],1) and cl[j]<.5 and not bad[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=.95 and cl[j]<.5)
             if not fit or dup[j]: continue
