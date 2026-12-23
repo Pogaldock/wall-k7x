@@ -29,6 +29,7 @@ button.go{background:#00ff00;color:#000;border:0}
 .chip.ar{color:#ffd27a;border-color:#4a3d1f}
 .chip.liked{color:#7fffd4;border-color:#1f5a4a}
 .chip.more{color:#9f9;border-style:dashed}
+header.feed #active,header.feed #chips,header.feed #fold{display:none}
 header.folded #active,header.folded #chips{display:none}
 #fold{min-width:0}
 .lab{font:11px system-ui;color:#777;width:100%;margin-top:2px}
@@ -36,9 +37,10 @@ header.folded #active,header.folded #chips{display:none}
 #wall{display:flex;gap:4px;padding:4px;align-items:flex-start}
 .col{flex:1;min-width:0}
 .it{position:relative;margin:0 0 4px;background:#151515}
-.it img{width:100%;display:block;min-height:80px}
-.it .x{position:absolute;right:0;top:0;width:34px;height:34px;border:0;background:#000a;color:#fff;font:700 18px system-ui;padding:0}
-.it .s{position:absolute;left:3px;bottom:3px;font:600 9px system-ui;background:#000a;padding:2px 5px;color:#ddd;max-width:80%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.it img{width:100%;display:block;object-fit:cover;background:#141414}
+.it .x{position:absolute;right:0;top:0;width:36px;height:36px;border:0;background:none;color:#fff;font:700 18px system-ui;padding:0;text-shadow:0 0 3px #000,0 0 6px #000;opacity:.85}
+.it .m{position:absolute;right:0;bottom:0;width:36px;height:36px;border:0;background:none;color:#0f0;font:700 20px system-ui;padding:0;text-shadow:0 0 3px #000,0 0 6px #000}
+.it .s{position:absolute;left:4px;bottom:3px;font:600 9px system-ui;color:#fff;max-width:calc(100% - 44px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-shadow:0 0 2px #000,0 0 4px #000;opacity:.8}
 .it.kept{outline:4px solid #00ff00;outline-offset:-4px}
 .it.kept::after{content:"kept";position:absolute;left:4px;top:4px;padding:2px 6px;background:#00ff00;color:#000;font:800 11px system-ui}
 #more{padding:24px;text-align:center;color:#777}
@@ -83,8 +85,8 @@ header.folded #active,header.folded #chips{display:none}
 #gifdbg{position:fixed;left:4px;bottom:4px;z-index:30;font:10px ui-monospace,monospace;color:#0f0;background:#000a;padding:1px 4px;pointer-events:none}
 </style></head><body>
 <header>
-  <div class="row"><input id="q" placeholder="search: keywords, comma separated" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button></div>
-  <div class="tools"><button id="sur" aria-label="surprise me: a feed from great boards">surprise</button><button id="fy" aria-label="for you feed">for you</button><button id="gif" aria-label="GIFs only">GIF</button><button id="fold" aria-label="show or hide keywords">tags ▾</button><button id="reelBtn" aria-label="reel mode">reel</button><button id="libBtn" aria-label="library: pick references">lib</button><button id="gear" aria-label="settings">⚙</button></div>
+  <div class="row"><input id="q" placeholder="search everything" enterkeyhint="search" autocapitalize="off"><button class="go" id="go">Go</button></div>
+  <div class="tools"><button id="sur" aria-label="surprise me: a feed from great boards">surprise</button><button id="fy" aria-label="for you: a feed based on your picks">for you</button><button id="gif" aria-label="GIFs only">GIF</button><button id="fold" aria-label="show or hide keywords">tags ▾</button><button id="reelBtn" aria-label="reel mode">reel</button><button id="libBtn" aria-label="library: pick references">lib</button><button id="gear" aria-label="settings">⚙</button></div>
   <div id="active"></div>
   <div id="chips"></div>
   <div id="bar"><span id="status">type a word, tap suggestions to add them</span><span id="kept"></span></div>
@@ -120,5 +122,5 @@ header.folded #active,header.folded #chips{display:none}
   <div id="lbar"><span id="lcount">tap images to pick them</span><button id="lclear">clear</button><button class="go" id="lcopy">copy refs</button></div>
 </div>
 <div id="toast"></div>
-<script src="app.js?v=1797850000"></script>
+<script src="app.js?v=1798061000"></script>
 </body></html>

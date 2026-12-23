@@ -1,0 +1,28 @@
+name: feed
+# Taste-checked feed for the wall (Tumblr, Flickr, Wellcome, Internet Archive). Free: public repo, GitHub's machines.
+on:
+  schedule: [{ cron: "41 3,15 * * *" }]   # twice a day
+  workflow_dispatch:
+  push: { branches: [feed-build], paths: ["tools/feed.py", "taste/**"] }
+permissions: { contents: write }
+concurrency: { group: feed, cancel-in-progress: false }
+jobs:
+  f:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch -q --depth 1 origin data && mkdir -p state && git --work-tree=state checkout -q FETCH_HEAD -- . && git reset -q || echo "first run"
+      - run: pip install -q --index-url https://download.pytorch.org/whl/cpu torch torchvision && pip install -q open_clip_torch pillow numpy
+      - run: python3 -u tools/feed.py
+      - name: Keep the work state (one replaced commit on the data branch)
+        run: |
+          cd state && rm -rf .git && git init -q -b data && git config user.name SYMBIOZE && git config user.email symbioze@users.noreply.github.com
+          git add -A && git commit -qm "feed state" && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" data
+      - name: Publish
+        run: |
+          git config user.name SYMBIOZE; git config user.email symbioze@users.noreply.github.com
+          git add -A feed/pool feed/live.json && git commit -qm "feed: overnight images" && for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done || echo "nothing new"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: feed-look, path: out, retention-days: 7 }
