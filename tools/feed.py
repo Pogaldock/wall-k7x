@@ -12,6 +12,7 @@ UA={"User-Agent":"Mozilla/5.0 (compatible; personal-image-wall/2.0)"}; POOL=6000
 ST=json.load(open("state/state.json")) if os.path.exists("state/state.json") else {"blogs":{},"people":{},"seen":[]}
 for b,v in SRC["tumblr"].items(): ST["blogs"].setdefault(b,v)
 for p in SRC["flickr_people"]: ST["people"].setdefault(p,[0,0])
+if ST.get("v")!=3: ST["v"]=3; ST["seen"]=[x["id"] for x in json.load(open("state/pool.json"))] if os.path.exists("state/pool.json") else []   # new pass marks: look at everything again
 seen=set(ST["seen"]); H=lambda u:hashlib.md5(u.split("?")[0].encode()).hexdigest()[:12]
 def g(u,t=25,n=3,raw=False):
     for a in range(n):
@@ -77,10 +78,10 @@ def archive(q):
             c=d.get("creator"); out.append(item("Internet Archive",e(f["name"]),e(f["name"] if small or th not in by else th),"https://archive.org/details/"+d["identifier"],c if isinstance(c,str) else "",str(d.get("title")),[q],q,f["name"].lower().endswith(".gif")))
         time.sleep(.2)
     return out
-def run(f,L,w):
-    out=[]
+def run(f,L,w,limit=240):   # each source gets a time limit, so one slow site can never hold up the feed
+    out=[]; t1=time.time()
     with cf.ThreadPoolExecutor(w) as ex:
-        for x in ex.map(lambda a:(lambda:f(a))() if time.time()-T0<2400 else [],L): out+=x or []
+        for x in ex.map(lambda a:(lambda:f(a))() if time.time()-t1<limit else [],L): out+=x or []
     return out
 from PIL import Image
 def fetch(x):
@@ -104,8 +105,9 @@ def prob(E,a,b): z=E@np.concatenate([a,b]).T*100; z=np.exp(z-z.max(1,keepdims=Tr
 T_=[tx(l) for l in(BAD,OKT,CL,NC,HT,HN)]
 def veto(E): return (prob(E,T_[0],T_[1])>.5)|(prob(E,T_[4],T_[5])>.45)|((E@BLOCK.T).max(1)>.8)
 def cliche(E): return prob(E,T_[2],T_[3])
-BARS={"Internet Archive":.91,"Wellcome":.97}   # how strict per source (1 = as close as your picks are to each other)
-SP=P@P.T; SP[SP>.97]=-1; BAR=float(np.median(np.sort(SP,1)[:,-8:].mean(1))); print("bar",round(BAR,3),flush=True)
+BARS={"Internet Archive":.94}   # how strict per source (1 = as close as your picks are to each other)
+# the pass mark is set per kind of pick (posters and objects are naturally less alike than gradients): as close as a typical pick of that kind
+SP=P@P.T; SP[SP>.97]=-1; own=np.sort(SP,1)[:,-8:].mean(1); BAR=np.array([np.quantile(own[G==k],.45) if (G==k).any() else 1 for k in range(G.max()+1)],np.float32); print("pass marks",BAR.round(2).tolist(),flush=True)
 KEEP,KE,TH=[],[],{}; tally=collections.defaultdict(lambda:[0,0])
 def judge(L):
     rnd=[]; 
@@ -118,9 +120,9 @@ def judge(L):
     rnd=[(x,i) for x,i in zip(rnd,ims) if i is not None]; n=0
     for k in range(0,len(rnd),64):
         with torch.no_grad(): E=torch.nn.functional.normalize(M.encode_image(torch.stack([PRE(i) for _,i in rnd[k:k+64]])),dim=-1).numpy()
-        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1); bad=veto(E); cl=cliche(E)
+        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1)/BAR[near];   # 1 = as close as your own picks of that kind bad=veto(E); cl=cliche(E)
         for j,(x,im) in enumerate(rnd[k:k+64]):
-            fit=s[j]>=BAR*BARS.get(x["src"],1) and cl[j]<.5 and not bad[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=BAR*.95 and cl[j]<.5)
+            fit=s[j]>=BARS.get(x["src"],1) and cl[j]<.5 and not bad[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=.95 and cl[j]<.5)
             if not fit or dup[j]: continue
             x["g"]=int(near[j]); x["s"]=round(float(s[j]),3); KEEP.append(x); KE.append(E[j]); TH[x["id"]]=im; n+=1
             if x.get("root"): ROOT[x["root"]]+=1
@@ -138,13 +140,15 @@ for (s,sub),(a,b) in tally.items():
 ST["blogs"]={b:v for b,v in ST["blogs"].items() if b in SRC["tumblr"] or v[0]<20 or v[1]/v[0]>=.25}
 # ---- merge with the existing pool, drop near-copies, spread over the kinds of picks
 if not FIRST:
-    old=json.load(open("state/pool.json")); oe=np.load("state/pool.npy").astype(np.float32); KEEP=KEEP+old; KE=list(KE)+list(oe)
+    old=json.load(open("state/pool.json")); oe=np.load("state/pool.npy").astype(np.float32); s2=np.sort(oe@P.T,1)[:,-8:].mean(1); ng=G[np.argmax(oe@P.T,1)]
+    for x,a,b in zip(old,s2,ng): x["g"]=int(b); x["s"]=round(float(a/BAR[b]),3)
+    KEEP=KEEP+old; KE=list(KE)+list(oe)
 E=np.array(KE,np.float32); v=veto(E)|(cliche(E)>=.5)|np.array([bool(HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"])))) for x in KEEP]); print("removed by the filters:",int(v.sum()))
 KEEP=[x for x,b in zip(KEEP,v) if not b]; E=E[~v]; score=np.array([x["s"] for x in KEEP])*np.array([1.05 if x["src"]=="Internet Archive" else 1 for x in KEEP]); share=np.bincount(G,minlength=G.max()+1)/len(G)
 want={gg:max(60,int(POOL*np.sqrt(share[gg])/np.sqrt(share).sum())) for gg in range(len(share))}; got=collections.Counter(); subs=collections.Counter(); sel=[]
 for j in np.argsort(-(score+np.random.rand(len(score))*.04)):
     x=KEEP[j]; 
-    if got[x["g"]]>=want[x["g"]] or subs[(x["src"],x["sub"])]>=150: continue
+    if got[x["g"]]>=want[x["g"]] or subs[(x["src"],x["sub"])]>=120: continue
     if sel and float((E[sel]@E[j]).max())>.94: continue
     sel.append(int(j)); got[x["g"]]+=1; subs[(x["src"],x["sub"])]+=1
 E=E[sel]; L=[KEEP[j] for j in sel]; SS=E@E.T; np.fill_diagonal(SS,-1)
