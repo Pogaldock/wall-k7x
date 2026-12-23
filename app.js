@@ -22,178 +22,189 @@ const keptSet = new Set(kept.map(k => k.img));
 const seenNow = new Set();
 const toast = t => { const d = $("toast"); d.textContent = t; d.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => d.style.display = "none", 1500); };
 // same picture at a different size = same key (query params, Flickr size suffixes like _b/_m/_o, Are.na resize wrappers)
-const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(staticflickr\.com\/.*?\/\d+_[0-9a-f]+)(_[a-z0-9])?\.(jpe?g|png|gif)$/i, "$1").replace(/^.*?\/(\d+)\/original_/, "arena/$1/original_");
+const key = u => u.replace(/^https?:\/\//, "").replace(/\?.*$/, "").replace(/(staticflickr\.com\/.*?\/\d+_[0-9a-f]+)(_[a-z0-9])?\.(jpe?g|png|gif)$/i, "$1").replace(/^.*?\/(\d+)\/original_/, "arena/$1/original_").replace(/^\d+\.media\.tumblr\.com\/(.*?)(_\d{2,4}(sq)?)?\.(jpe?g|png|gifv?|pnj|webp)$/i, "tumblr/$1").replace(/\/s\d+x\d+[^/]*\//, "/").replace(/iiif\.wellcomecollection\.org\/image\/([^/]+)\/.*/, "wellcome/$1");
 
-// ---------- your own free keys (stay only on this phone) ----------
-// Are.na: a personal key moves you from the guest limit (30 a minute, shared by your whole home connection) to 120 a minute on your account
-// A dropped connection (phone switching mast or wifi, the page waking from the background) makes fetch fail outright with no
-// answer from the site. Those are almost always gone a second later, so try again quietly (after 1.5 s, then 4 s) before
-// showing anything. A real answer from the site (even "too many") is returned as it is, never retried here.
-async function netFetch(url, opts, tries = 3) {
-  for (let i = 0; ; i++) {
-    try { return await fetch(url, opts); }
-    catch (e) { if (i >= tries - 1) throw new Error(await whyFailed(url)); if (!navigator.onLine) await new Promise(r => addEventListener("online", r, { once: true }));
-      await new Promise(r => setTimeout(r, i ? 4000 : 1500)); }
+// ---------- network ----------
+// Every source answers on its own: a slow or refused one rests for a moment while the others keep the wall filling.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = n => Math.floor(Math.random() * n), pickOne = a => a[rnd(a.length)];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const k = rnd(i + 1); [a[i], a[k]] = [a[k], a[i]]; } return a; };
+const jget = async (u, opt = {}, ms = 12000) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try { return await fetch(u, { ...opt, signal: c.signal }); } finally { clearTimeout(t); } };
+const sizeTo = (u, big) => u;   // (kept simple: each source hands out its own small and full sizes)
+
+// Are.na. Boards and their images come from its current API (v3); finding boards by word still uses the old free search,
+// because the new one is for paying members. The answers say which limit applies ("tier"), so a key that isn't accepted shows up.
+const HATE = /nazi|swasti|hakenkreuz|black.?sun|sonnenrad|schwarze.?sonne|hitler|third.?reich|waffen|\bss.?rune|kkk|ku.?klux|white.?power|aryan/i;   // never shown, from any source
+const AR = { wait: 0, tier: "", found: new Map(), buf: {}, len: {}, mir: null };
+async function arenaGet(path) {
+  if (Date.now() < AR.wait) throw new Error("resting");
+  const k = LS.get("arenaKey", ""); let r;
+  try { r = await jget("https://api.are.na/" + path, k ? { headers: { Authorization: "Bearer " + k } } : {}); }
+  catch (e) { AR.wait = Date.now() + 15000; throw new Error("not reachable"); }
+  const h = n => r.headers.get(n); if (h("X-RateLimit-Tier")) AR.tier = h("X-RateLimit-Tier");
+  const reset = Math.max(3, Math.min(60, (+h("X-RateLimit-Reset") || 0) - Date.now() / 1000 || 20));
+  if (r.status === 429) { AR.wait = Date.now() + 1000 * Math.min(60, +h("Retry-After") || reset); throw new Error("busy"); }
+  if (h("X-RateLimit-Remaining") !== null && +h("X-RateLimit-Remaining") < 2) AR.wait = Date.now() + 1000 * reset;   // stop just before the limit
+  if (!r.ok) throw new Error("Are.na " + r.status);
+  return r.json();
+}
+AR.mirror = () => AR.mir = AR.mir || fetch("feed/index.json").then(r => r.json()).then(j => j.channels || []).catch(() => []);
+async function arenaSearch(q) {   // boards for a word; remembered, so scrolling never asks twice
+  if (AR.found.has(q)) return AR.found.get(q);
+  let L;
+  try { L = ((await arenaGet("v2/search/channels?per=24&q=" + encodeURIComponent(q))).channels || []).map(c => ({ slug: c.slug, title: c.title || "", length: c.length || 0 })); }
+  catch (e) { const ws = q.toLowerCase().split(/\s+/); L = (await AR.mirror()).filter(c => ws.some(w => (c.title + " " + c.slug + " " + c.terms.join(" ")).toLowerCase().includes(w))); if (!L.length) throw e; return L; }
+  L = L.filter(c => c.length >= 6 && !FILLER.test(c.title.toLowerCase().trim())); AR.found.set(q, L); return L;
+}
+const txt = v => typeof v === "string" ? v : v && (v.plain || v.markdown) || "";
+function arenaItem(b, board, title) {
+  const im = b.image; if (!im) return null; const full = im.src || (im.original && im.original.url); if (!full) return null;
+  const gif = /gif/i.test(im.content_type || "") || /\.gif(\?|$)/i.test(full), big = (im.file_size || 0) > 4e6;
+  return { thumb: gif ? arenaStill(full) : (im.small && im.small.src) || (im.display && im.display.url) || full, anim: gif && gifOnly ? (big ? arenaSmallGif(full) : full.split("?")[0]) : "", gif, img: full,
+    ar: im.width && im.height ? im.width / im.height : 0, page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
+    arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), tags: title ? [title] : [], board };
+}
+async function arenaBoard(slug, title, anywhere) {   // 100 images per request, handed out 20 at a time
+  const B = AR.buf[slug] = AR.buf[slug] || { items: [], page: 0, end: false };
+  if (!B.items.length && !B.end) {
+    const pages = Math.max(1, Math.ceil((AR.len[slug] || 100) / 100)); B.page = anywhere ? 1 + rnd(pages) : B.page + 1;
+    try { const j = await arenaGet(`v3/channels/${slug}/contents?per=100&page=${B.page}`); AR.len[slug] = j.meta.total_count; if (!anywhere && !j.meta.has_more_pages) B.end = true;
+      B.items = (j.data || []).map(b => arenaItem(b, slug, title || slug.replace(/-[a-z0-9_]{9,}$/, "").replace(/-/g, " "))).filter(Boolean); }
+    catch (e) { const r = await fetch(`feed/ch/${slug}.json`).catch(() => null); if (!r || !r.ok) throw e; if (B.mir && !anywhere) throw e; B.mir = true;
+      B.items = (await r.json()).contents.map(b => arenaItem(b, slug, title || "")).filter(Boolean); }
+    if (anywhere) shuffle(B.items);
   }
+  return B.items.splice(0, 20);
 }
-// After the retries: tell apart "the site answered but refused" from "the site can't be reached from this phone".
-// A no-cors request needs no permission from the site, so it only fails when the site is truly unreachable.
-async function whyFailed(url) {
-  if (!navigator.onLine) return "NET:phone offline";
-  try { await fetch(new URL(url).origin + "/", { mode: "no-cors", cache: "no-store" }); return "NET:the site answered but refused (usually its rate limit for this connection)"; }
-  catch (x) { return "NET:can't be reached from this phone (network, private DNS or an ad-blocker blocking it)"; }
-}
-// Are.na sits behind Cloudflare, which sometimes refuses the phone's shared 5G address. Then the wall answers from its own
-// daily copy of the boards (feed/, built by a free GitHub job, served by GitHub), in the same shape as Are.na's answers.
-let arenaOff = 0;   // when Are.na last refused: skip it for 5 minutes and use the copy straight away
-const MIR = { idx: null, async index() { if (!this.idx) this.idx = fetch("feed/index.json").then(r => r.json()).catch(() => ({ channels: [] })); return this.idx; } };
-const jsonRes = o => new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
-async function arenaMirror(url) {
-  const u = new URL(url), path = u.pathname.replace(/^\/v2\//, ""), per = +(u.searchParams.get("per") || 30), page = +(u.searchParams.get("page") || 1);
-  let m = /^channels\/([^/]+)\/contents$/.exec(path);
-  if (m) { const r = await fetch("feed/ch/" + m[1] + ".json"); if (!r.ok) return jsonRes({ contents: [] });
-    const j = await r.json(); return jsonRes({ contents: j.contents.slice((page - 1) * per, page * per) }); }
-  if (/^search/.test(path)) {   // the copy's boards whose name, or the words that found them, match the search
-    const q = (u.searchParams.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean), { channels } = await MIR.index();
-    const score = c => q.filter(w => (c.title + " " + c.slug + " " + c.terms.join(" ")).toLowerCase().includes(w)).length;
-    return jsonRes({ channels: channels.map(c => [score(c), c]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).map(x => x[1]) }); }
-  return jsonRes({ channels: [], contents: [] });   // "which boards is this image in": not in the copy
-}
-const arena = async (url) => {
-  if (Date.now() - arenaOff < 300000) return arenaMirror(url);
-  const k = LS.get("arenaKey", "");
-  try { const r = await netFetch(url, k ? { headers: { Authorization: "Bearer " + k } } : {}, 2);   // one quick retry, then the copy
-    if (r.status !== 429 && r.status < 500) return r; }
-  catch (e) { if (!/^NET:/.test(e.message)) throw e; }
-  arenaOff = Date.now(); viaMirror = true; return arenaMirror(url);
-};
-let viaMirror = false;
-// Openverse: a registered app gets its own allowance instead of the anonymous 200 a day per connection.
-// Its access token expires, so the app asks for a fresh one with your app id + secret whenever needed.
+async function boardsOf(id) { return ((await arenaGet(`v3/blocks/${id}/connections?per=50`)).data || []).map(c => ({ slug: c.slug, title: (c.title || "").trim(), length: (c.counts || {}).contents || 0, open: c.visibility !== "private" })); }
+// the names of all the boards an image is saved on = how other people labelled it
+async function boardsFor(id) { try { return (await boardsOf(id)).map(c => c.title).filter(Boolean); } catch (e) { return []; } }
+
+// Openverse (the open archive Flickr photos are searched through). With a confirmed key: 10,000 searches a day. Without: 10.
+const OV = { why: "", wait: 0 };
 async function ovToken(force) {
-  const id = LS.get("ovId", ""), sec = LS.get("ovSecret", ""); if (!id || !sec) return "";
-  const t = LS.get("ovTok", null);
-  if (!force && t && t.exp > Date.now() + 60000) return t.tok;
+  const id = LS.get("ovId", ""), sec = LS.get("ovSecret", ""); if (!id || !sec) { OV.why = "not registered"; return ""; }
+  const t = LS.get("ovTok", null); if (!force && t && t.exp > Date.now() + 60000) return t.tok;
   try {
-    const r = await fetch("https://api.openverse.org/v1/auth_tokens/token/", { method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    const r = await jget("https://api.openverse.org/v1/auth_tokens/token/", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ grant_type: "client_credentials", client_id: id, client_secret: sec }) });
-    if (!r.ok) return "";
-    const j = await r.json(); LS.set("ovTok", { tok: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 }); return j.access_token;
-  } catch (e) { return ""; }
+    if (!r.ok) { OV.why = "key refused (" + r.status + ")"; return ""; }
+    const j = await r.json(); LS.set("ovTok", { tok: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 }); OV.why = ""; return j.access_token;
+  } catch (e) { OV.why = "not reachable"; return ""; }
 }
 async function ov(url) {
-  let tok = await ovToken();
-  let r = await netFetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {});
-  if (r.status === 401 && tok) { tok = await ovToken(true); r = await netFetch(url, tok ? { headers: { Authorization: "Bearer " + tok } } : {}); }
-  return r;
+  if (Date.now() < OV.wait) throw new Error("resting");
+  let tok = await ovToken(), r; const go = t => jget(url + "&page_size=" + (t ? 50 : 20), t ? { headers: { Authorization: "Bearer " + t } } : {});
+  r = await go(tok); if (r.status === 401 && tok) { tok = await ovToken(true); r = await go(tok); }
+  if (r.status === 429) { OV.wait = Date.now() + 1000 * Math.min(1800, +r.headers.get("Retry-After") || (tok ? 60 : 1800)); OV.limit = true; throw new Error("limit reached"); }
+  if (!r.ok) throw new Error("Flickr " + r.status); OV.limit = false; return r.json();
 }
 
-// ---------- sources ----------
-const S = {
-  // Are.na: its search no longer returns images to anonymous visitors, only boards. So: find the boards that match,
-  // then show their images (hand-curated), one board per page of scrolling. The board's name becomes a label.
-  arena: { label: "Are.na", page: {}, boards: {}, async fetch(q, p) {
-    if (!this.boards[q]) {
-      const r = await arena(`https://api.are.na/v2/search?per=20&q=${encodeURIComponent(q)}`);
-      if (!r.ok) throw new Error("Are.na " + r.status);
-      const j = await r.json();
-      suggestChannels(j.channels || []);
-      this.boards[q] = (j.channels || []).filter(c => c.length >= 6 && !FILLER.test((c.title || "").toLowerCase().trim()))
-        .sort((a, b) => b.length - a.length).slice(0, 12);
-    }
-    const bs = this.boards[q]; if (!bs.length) return [];
-    const ch = bs[(p - 1) % bs.length], pg = Math.floor((p - 1) / bs.length) + 1;
-    // GIF mode: bigger pages (most blocks aren't GIFs) and keep only animated GIFs, shown animated
-    const r = await arena(`https://api.are.na/v2/channels/${ch.slug}/contents?per=${gifOnly ? 100 : 30}&page=${pg}`);
-    if (!r.ok) throw new Error("Are.na " + r.status);
-    const j = await r.json();
-    const title = (ch.title || "").trim();
-    const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    return (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: !isGif(b) ? b.image.display.url : gifOnly ? gifSrc(b) : arenaStill(b.image.original.url), anim: "", img: b.image.original.url,
-      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
-      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
-  }},
-  // For you, taste feed: images scored against your own picks by an image model (built on GitHub's machines, stored in your
-  // private repo as phone-picks/foryou.json, read with your key). Best first, with some randomness so every visit differs.
-  taste: { label: "For you", page: {}, items: null, at: 0, async fetch() {
-    if (!this.items) {
-      const r = await gh("contents/phone-picks/foryou.json", { headers: { Accept: "application/vnd.github.raw+json" } });
-      if (!r.ok) { this.items = []; return []; }
-      const j = await r.json(); this.items = (j.items || []).filter(it => !keptSet.has(it.img));
-      // keep the order roughly by score but shuffle within neighbourhoods of ~40, so it never repeats the same sequence
-      const a = this.items; for (let i = 0; i < a.length; i++) { const k = Math.min(a.length - 1, i + Math.floor(Math.random() * 40)); [a[i], a[k]] = [a[k], a[i]]; }
-    }
-    const out = this.items.slice(this.at, this.at + 18); this.at += 18;
-    return out.map(c => { const gif = /gif/i.test(c.ct || "") || /\.gif(\?|$)/i.test(c.img);
-      return { thumb: gif ? arenaStill(c.img) : c.thumb, anim: "", img: c.img, page: c.page, src: "Are.na", credit: c.credit || "", arenaId: c.id,
-        title: c.title || "", desc: "", tags: c.boardTitle ? [c.boardTitle] : [], board: c.board }; });
-  }},
-  // Surprise: a random page of a board from the pool (good boards to start with + boards discovered on the way)
-  surprise: { label: "Are.na", page: {}, async fetch(slug) {
-    const n = SUR.len[slug], pages = n ? Math.max(1, Math.ceil(n / 30)) : 4, pg = 1 + Math.floor(Math.random() * pages);
-    let r = await arena(`https://api.are.na/v2/channels/${slug}/contents?per=30&page=${pg}`);
-    if (!r.ok) throw new Error("Are.na " + r.status);
-    let j = await r.json();
-    if (!(j.contents || []).length && pg > 1) { SUR.len[slug] = 30; j = await (await arena(`https://api.are.na/v2/channels/${slug}/contents?per=30&page=1`)).json(); }
-    if (j.length) SUR.len[slug] = j.length;
-    const title = (j.title || slug).trim();
-    const isGif = b => /gif/i.test(b.image.content_type || "") || /\.gif(\?|$)/i.test(b.image.original.url || "");
-    const out = (j.contents || []).filter(b => b.image && (!gifOnly || isGif(b))).map(b => ({ thumb: !isGif(b) ? b.image.display.url : gifOnly ? gifSrc(b) : arenaStill(b.image.original.url), anim: "", img: b.image.original.url,
-      page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
-      arenaId: b.id, title: b.title || "", desc: (b.description || "").slice(0, 300), tags: title ? [title] : [] }));
-    for (let i = out.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [out[i], out[k]] = [out[k], out[i]]; }
-    for (const it of out) it.board = slug;
-    return out.slice(0, 14);
-  }},
-  flickr: { label: "Flickr", page: {}, async fetch(q, p) {
-    const r = await ov(`https://api.openverse.org/v1/images/?source=flickr&page_size=20&page=${p}&` + (q.startsWith("@") ? `creator=${encodeURIComponent(q.slice(1))}` : `q=${encodeURIComponent(q)}`));
-    if (r.status === 401) throw new Error("Flickr: asked for too many at once");
-    if (r.status === 429) throw new Error(LS.get("ovId", "") ? "Flickr: too many searches, wait a minute" : "Flickr: daily limit for unregistered use reached (register Openverse in ⚙ to lift it)");
-    if (!r.ok) throw new Error("Flickr " + r.status);
-    const j = await r.json();
-    // thumbnails straight from Flickr (small "_n" size) are much faster than the archive's thumbnail server
-    const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
-    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : ""),
-      ov: x.id, title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) }));
-  }}
-};
-
-// ---------- surprise me (pool and picking; its button is wired further down) ----------
-const SUR = { on: false, n: 0, len: {}, used: new Map(), w: LS.get("surW", {}),
-  rate(sl, d) { this.w[sl] = Math.max(-.8, Math.min(6, (this.w[sl] || 0) + d)); LS.set("surW", this.w); if (d > 0 && !this.pool.includes(sl)) this.pool.push(sl); },
-  pool: ["digicam-pix", "cyberdecks-digicams-tactile-devices-and-dead-gadgets", "my-digicam-archive", "rlm-vhs-collection", "vault-of-vhs-archive-ltr633prqkm",
-    "vhs-scans", "motion-yo-dml5knuq", "ernst-haas-wdgw9gqcsle", "on-the-go-2ntnngzbqgs", "frasurbane", "gen-x-soft-club", "cyber-gen-x-corporate",
-    "soft-countriana", "vectorheart-eqxlv27j7xo", "neo-gothic", "no-flash-pls", "qrarse-tyx0", "mason-lindroth-72-11", "post-literate-worlds", "photos-jpcxr6y-g58"],
-  seeds() {
-    this.n++;
-    const fresh = this.pool.filter(sl => !(this.n - (this.used.get(sl) || -99) < 5));
-    const from = fresh.length >= 3 ? fresh : this.pool, picked = new Set();
-    // boards you keep from come up more, boards you hide from less (never zero: everything can still surprise you)
-    const wt = sl => Math.max(.2, 1 + (this.w[sl] || 0));
-    for (let guard = 0; picked.size < Math.min(3, from.length) && guard < 50; guard++) {
-      const tot = from.reduce((a, sl) => a + wt(sl), 0); let r = Math.random() * tot;
-      for (const sl of from) { r -= wt(sl); if (r <= 0) { picked.add(sl); break; } }
-    }
-    for (const sl of picked) this.used.set(sl, this.n);
-    if (this.n % 3 === 0) this.discover();
-    return [...picked].map(sl => ["surprise", sl]);
-  },
-  init() { for (const sl of LS.get("surPool", [])) if (!this.pool.includes(sl)) this.pool.push(sl); },
-  async discover() {
-    const ids = [...document.querySelectorAll(".it[data-arena]")].map(d => d.dataset.arena); if (!ids.length) return;
-    const id = ids[Math.floor(Math.random() * ids.length)];
-    try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=20`)).json();
-      for (const c of j.channels || []) if (c.length >= 40 && c.status !== "private" && !FILLER.test((c.title || "").toLowerCase().trim()) && !this.pool.includes(c.slug)) { this.pool.push(c.slug); this.len[c.slug] = c.length; LS.set("surPool", this.pool.slice(20)); }
-    } catch (e) {}
+// ---------- the taste-checked pool ----------
+// Files made twice a day on GitHub (tools/feed.py): images from Tumblr, Flickr, Wellcome and the Internet Archive that an image
+// model found close to your picks. Plain files next to the app: no key, no limits, they open at once.
+const LIVE = { d: null, get() { return this.d = this.d || fetch("feed/live.json").then(r => r.json()).catch(() => ({ tumblr: {}, flickr: {}, wellcome: ["x-ray", "anatomy"], archive: ["texture", "vhs"] })); } };
+const POOL = { idx: null, left: [], buf: [], by: new Map(), seen: null,
+  norm(x) { return { ...x, ar: x.ar || 0, anim: x.gif && x.src === "Tumblr" ? x.thumb : "", desc: "" }; },
+  async open() { if (this.idx) return; this.idx = await fetch("feed/pool/index.json", { cache: "no-cache" }).then(r => r.json()).catch(() => ({ files: 0 }));
+    this.seen = new Set(LS.get("poolSeen", [])); this.left = shuffle([...Array(this.idx.files).keys()]); this.at = Date.now(); },
+  async more() { if (!this.left.length) return false; const n = this.left.pop(); const L = await fetch(`feed/pool/${n}.json?${this.idx.built}`).then(r => r.json()).catch(() => []);
+    for (const x of L) { this.by.set(x.id, x); this.buf.push(x); } return true; },
+  async all() { await this.open(); while (this.left.length) await Promise.all([this.more(), this.more(), this.more(), this.more()]); },
+  async next(n) {   // weighted by what you keep and hide; images shown before don't come back
+    await this.open();
+    if (Date.now() - this.at > 6e5) { this.at = Date.now(); const j = await fetch("feed/pool/index.json", { cache: "no-store" }).then(r => r.json()).catch(() => null); if (j && j.built !== this.idx.built) { this.idx = j; this.left = shuffle([...Array(j.files).keys()]); } }
+    const ok = x => !this.seen.has(x.id) && (!gifOnly || x.gif);
+    this.buf = this.buf.filter(ok); while (this.buf.length < n * 6 && await this.more()) this.buf = this.buf.filter(ok);
+    const scored = this.buf.map(x => [Math.pow(Math.random(), 1 / TW.of(x)), x]).sort((a, b) => b[0] - a[0]).slice(0, n).map(s => s[1]), out = new Set(scored);
+    this.buf = this.buf.filter(x => !out.has(x)); for (const x of scored) this.seen.add(x.id); LS.set("poolSeen", [...this.seen].slice(-9000)); return scored.map(this.norm);
   }
 };
+// What you keep pushes its source and its kind of image up, × pushes them down. Remembered on this phone.
+const TW = { w: null, keys: it => [it.sub && "s|" + it.src + "|" + it.sub, it.board && "s|b|" + it.board, it.g !== undefined && "g|" + it.g].filter(Boolean),
+  load() { return this.w = this.w || LS.get("tasteW", {}); },
+  rate(it, d) { const w = this.load(); for (const k of this.keys(it)) w[k] = Math.max(-4, Math.min(8, (w[k] || 0) + d * (k[0] === "g" ? .4 : 1))); LS.set("tasteW", w); },
+  of(it) { const w = this.load(); return Math.exp(.22 * this.keys(it).reduce((a, k) => a + (w[k] || 0), 0)); } };
 
-// Are.na: the names of all the boards an image is saved on = how other people labelled it
-async function boardsFor(id) {
-  try { const j = await (await arena(`https://api.are.na/v2/blocks/${id}/channels?per=50`)).json(); return (j.channels || []).map(c => (c.title || "").trim()).filter(Boolean); }
-  catch (e) { return []; }
-}
+// ---------- sources ----------
+// Each fetch(what, page, opt) gives a list of images. opt.anywhere = jump to a random place.
+const S = {
+  pool: { label: "For you", async fetch(q, p) { if (q === "feed") return POOL.next(24);
+    await POOL.all(); const ws = q.toLowerCase().split(/\s+/); return [...POOL.by.values()].filter(x => ws.every(w => (x.title + " " + x.tags.join(" ") + " " + x.credit).toLowerCase().includes(w))).slice((p - 1) * 30, p * 30).map(POOL.norm); } },
+  arena: { label: "Are.na", async fetch(q, p) { const L = await arenaSearch(q); if (mode === "search") suggestChannels(L); if (!L.length) return []; const b = L[(p - 1) % Math.min(12, L.length)]; const out = await arenaBoard(b.slug, b.title); return out.length || p > 40 ? out : null; } },
+  board: { label: "Are.na", fetch: (slug, p, o) => arenaBoard(slug, "", o && o.anywhere) },
+  flickr: { label: "Flickr", async fetch(q, p, o) {
+    const j = await ov(`https://api.openverse.org/v1/images/?source=flickr&page=${o && o.anywhere ? 1 + rnd(4) : p}&` + (q[0] === "@" ? "creator=" + encodeURIComponent(q.slice(1)) : "q=" + encodeURIComponent(q)));
+    const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
+    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : ""), sub: x.creator || "",
+      ar: x.width && x.height ? x.width / x.height : 0, ov: x.id, title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) })); } },
+  // Tumblr: a random place in a blog's whole archive (or its posts with a tag)
+  tumblr: { label: "Tumblr", total: {}, async fetch(blog, p, o = {}) {
+    const n = 24, t = this.total[blog], st = o.tag ? (p - 1) * n : rnd(Math.max(1, (t || 300) - n));
+    const r = await jget(`https://${blog}.tumblr.com/api/read/json?num=${n}&type=photo&start=${st}` + (o.tag ? "&tagged=" + encodeURIComponent(o.tag) : "")); if (!r.ok) throw new Error("Tumblr " + r.status);
+    const s = await r.text(), j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); if (!o.tag) this.total[blog] = +j["posts-total"] || 1;
+    const out = []; for (const q of j.posts || []) { const root = q["reblogged-root-name"] || q["reblogged-from-name"] || blog, page = q["url-with-slug"] || q.url, base = { page, src: "Tumblr", credit: root + ".tumblr.com", sub: blog, root, title: (q.slug || "").replace(/-/g, " "), tags: q.tags || [] };
+      const ph = (q.photos && q.photos.length ? q.photos : [q]).slice(0, 4).filter(x => x["photo-url-1280"]);
+      for (const x of ph) { const img = x["photo-url-1280"], gif = /\.gif/i.test(img), th = (gif ? x["photo-url-250"] : x["photo-url-400"]) || x["photo-url-500"] || img; out.push({ ...base, img, thumb: th, gif, anim: gif ? th : "", ar: +(x.width || q.width) / +(x.height || q.height) || 0 }); }
+      if (!ph.length) for (const m of [...new DOMParser().parseFromString(q["regular-body"] || "", "text/html").querySelectorAll("img")].slice(0, 4)) {
+        const v = (m.getAttribute("srcset") || "").split(/,\s+/).map(e => e.trim().split(/\s+/)).map(([u, w]) => [parseInt(w) || 0, u]).filter(e => e[1]).sort((a, b) => a[0] - b[0]), img = v.length ? v[v.length - 1][1] : m.getAttribute("src"); if (!img) continue;
+        const gif = /\.gif/i.test(img), th = (v.find(e => e[0] >= (gif ? 240 : 400)) || [0, m.getAttribute("src")])[1]; out.push({ ...base, img, thumb: th, gif, anim: gif ? th : "", ar: 0 }); } }
+    return out; } },
+  wellcome: { label: "Wellcome", pages: {}, item(x, q) { const t = x.thumbnail.url.replace("/info.json", ""), s = x.source || {}; return { thumb: t + "/full/400,/0/default.jpg", img: t + "/full/max/0/default.jpg", page: `https://wellcomecollection.org/works/${s.id || ""}/images?id=${x.id}`, src: "Wellcome", credit: "Wellcome Collection", sub: q, ar: x.aspectRatio || 0, title: s.title || "", tags: q ? [q] : [] }; },
+    async fetch(q, p, o) { const pg = o && o.anywhere ? 1 + rnd(Math.min(60, this.pages[q] || 3)) : p; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images?query=${encodeURIComponent(q)}&pageSize=20&page=${pg}`)).json(); this.pages[q] = j.totalPages || 1; return (j.results || []).map(x => this.item(x, q)); } },
+  archive: { label: "Internet Archive", n: {}, async files(id, title, credit, q, max) {
+      const F = (await (await jget("https://archive.org/metadata/" + id)).json()).files || [], has = new Set(F.map(f => f.name)), e = n => `https://archive.org/download/${id}/` + n.split("/").map(encodeURIComponent).join("/");
+      return shuffle(F.filter(f => /\.(jpe?g|png|gif)$/i.test(f.name) && !/(_thumb|__ia_thumb|_itemimage)/.test(f.name) && f.size > 15000 && f.size < 15e6)).slice(0, max).map(f => { const th = f.name.replace(/\.\w+$/, "_thumb.jpg"), gif = /\.gif$/i.test(f.name);
+        return { img: e(f.name), thumb: e(f.size < 450000 || !has.has(th) ? f.name : th), page: "https://archive.org/details/" + id, src: "Internet Archive", credit: credit || "", sub: q, item: id, gif, ar: +f.width / +f.height || 0, title: title || "", tags: q ? [q] : [] }; }); },
+    async fetch(q, p, o) { const pg = o && o.anywhere ? 1 + rnd(Math.max(1, Math.min(40, Math.floor((this.n[q] || 60) / 6)))) : p;
+      const j = await (await jget(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(`mediatype:image AND (${q}) AND NOT collection:(arkivkopia OR no-preview OR stream_only)`)}&fl[]=identifier&fl[]=title&fl[]=creator&rows=6&output=json&sort[]=downloads+desc&page=${pg}`)).json(); this.n[q] = j.response.numFound;
+      return (await Promise.all((j.response.docs || []).map(d => this.files(d.identifier, String(d.title || ""), typeof d.creator === "string" ? d.creator : "", q, 4).catch(() => [])))).flat(); } },
+  like: { label: "Similar", fetch: () => LIKE.next() }
+};
+
+// ---------- surprise: random on purpose ----------
+// No taste weighting: any blog, any board, any archive, random words, random places inside them. Boards found on the way join in.
+const WORDS = "machine,ritual,swamp,plastic,signal,velvet,rust,arcade,moth,tunnel,neon,ceramic,static,dentist,carnival,concrete,jellyfish,motel,satellite,puppet,mineral,smoke,uniform,aquarium,wire,mannequin,storm,laboratory,balloon,market,mirror,parade,fossil,vending,fur,chrome,garden,barcode,ladder,ghost,sugar,engine,mask,ice,cassette,ladybird,desert,stage,knot,orchid,elevator,wax,comet,sticker,radar,lace,basement,tooth,kite,shrine".split(",");
+const SUR = { len: {}, pool: ["digicam-pix", "cyberdecks-digicams-tactile-devices-and-dead-gadgets", "my-digicam-archive", "rlm-vhs-collection", "vault-of-vhs-archive-ltr633prqkm", "vhs-scans", "motion-yo-dml5knuq", "ernst-haas-wdgw9gqcsle", "on-the-go-2ntnngzbqgs", "frasurbane", "gen-x-soft-club", "cyber-gen-x-corporate", "soft-countriana", "vectorheart-eqxlv27j7xo", "neo-gothic", "no-flash-pls", "qrarse-tyx0", "mason-lindroth-72-11", "post-literate-worlds", "photos-jpcxr6y-g58"], n: 0,
+  init() { for (const sl of LS.get("surPool", [])) if (!this.pool.includes(sl)) this.pool.push(sl); },
+  async discover() { const ids = [...document.querySelectorAll(".it[data-arena]")].map(d => d.dataset.arena); if (!ids.length) return;
+    try { for (const c of await boardsOf(pickOne(ids))) if (c.length >= 40 && c.open && !FILLER.test(c.title.toLowerCase()) && !this.pool.includes(c.slug)) { this.pool.push(c.slug); AR.len[c.slug] = c.length; }
+      LS.set("surPool", this.pool.slice(20).slice(-400)); } catch (e) {} },
+  async plan() { const L = await LIVE.get(), any = { anywhere: true }, blogs = Object.keys(L.tumblr); if (++this.n % 3 === 0) this.discover();
+    const P = [["board", pickOne(this.pool), any], ["board", pickOne(this.pool), any], ["archive", pickOne(Math.random() < .5 ? L.archive : WORDS), any], ["wellcome", pickOne(Math.random() < .5 ? L.wellcome : WORDS), any], ["flickr", pickOne(WORDS), any]];
+    if (blogs.length) P.push(["tumblr", pickOne(blogs), any], ["tumblr", pickOne(blogs), any]); return shuffle(P).slice(0, 5); } };
+
+// ---------- for you: taste, without an end ----------
+// Checked images first (the pool), mixed with live ones from the blogs that fit you best and boards/words from your library.
+const FY = { labels: null,
+  async load() {   // labels of your library, read into memory only (needs the GitHub key; the feed works without)
+    if (this.labels) return this.labels; const w = new Map(), bump = (id, v) => w.set(id, (w.get(id) || 0) + v);
+    if (LS.get("tok", "")) try { const r = await gh("contents/phone-picks/library.jsonl", { headers: { Accept: "application/vnd.github.raw+json" } });
+      if (r.ok) for (const l of (await r.text()).split("\n")) try { const e = JSON.parse(l); for (const t of e.tags || []) { const k = String(t).toLowerCase().replace(/[^\p{L}\p{N} '&-]+/gu, " ").replace(/\s+/g, " ").trim(); if (!junkTag(k) && /[a-z]{3}/.test(k) && k.split(" ").length < 5) bump((e.src === "Are.na" ? "arena|" : "flickr|") + k, 1); } } catch (e) {} } catch (e) {}
+    this.labels = [...w].filter(x => x[1] > 1); return this.labels; },
+  pickW(L) { let r = Math.random() * L.reduce((a, x) => a + x[1], 0); for (const x of L) if ((r -= x[1]) <= 0) return x[0]; return L[0] && L[0][0]; },
+  async plan() { const L = await LIVE.get(); if (!this.asked) { this.asked = true; this.load(); }
+    const blogs = Object.entries(L.tumblr).filter(b => b[1] >= .55).map(([b, v]) => [b, v * v * TW.of({ src: "Tumblr", sub: b })]), P = [["pool", "feed"]], dry = POOL.idx && !POOL.left.length && POOL.buf.length < 24;
+    for (let i = 0; i < (dry ? 4 : 1) && blogs.length; i++) P.push(["tumblr", this.pickW(blogs), { anywhere: true }]);
+    for (let i = 0; i < (dry ? 3 : 1); i++) { const lab = this.labels && this.labels.length ? this.pickW(this.labels.map(([k, v]) => [k, Math.pow(v, .8)])) : null; if (lab) P.push([lab.slice(0, lab.indexOf("|")), lab.slice(lab.indexOf("|") + 1)]); }
+    return P; } };
+
+// ---------- more like this one ----------
+const LIKE = { it: null, q: [], n: 0, done: new Set(),
+  start(it) { this.it = it; this.q = [...(it.sim || [])]; this.n = 0; this.done = new Set(this.q); setMode("like"); },
+  async next() { await POOL.all(); const out = []; if (!this.q.length && !this.done.size) { const s = POOL.by.get(this.it.id); if (s) { this.q = [...s.sim]; } }
+    while (this.q.length && out.length < 24) { const x = POOL.by.get(this.q.shift()); if (!x) continue; out.push(POOL.norm(x)); if (this.done.size < 600) for (const k of x.sim.slice(0, 6)) if (!this.done.has(k)) { this.done.add(k); this.q.push(k); } } return out; },
+  async plan() { const it = this.it, P = [["like", "x"]], any = { anywhere: true }; this.n++;
+    if (it.src === "Tumblr") { for (const b of new Set([it.root || it.credit.replace(".tumblr.com", ""), it.sub])) if (b) P.push(["tumblr", b, any]); if (it.tags && it.tags.length && it.sub && this.n < 6) P.push(["tumblr", it.sub, { tag: it.tags[(this.n - 1) % it.tags.length] }]); }
+    if (it.arenaId) { if (!this.boards || this.for !== it) { this.for = it; this.boards = shuffle((await boardsOf(it.arenaId).catch(() => [])).filter(b => b.open && b.length > 5 && b.length < 3000)); } for (let i = 0; i < 2; i++) { const b = this.boards[((this.n - 1) * 2 + i) % (this.boards.length || 1)]; if (b) P.push(["board", b.slug, any]); } }
+    if (it.src === "Flickr" && it.ov) P.push(["flickr", "@" + it.sub]);
+    if (it.src === "Flickr" && it.tags && it.tags.length) P.push(["flickr", it.tags.slice(0, 2).join(" ")]);
+    if (it.src === "Wellcome") P.push(["wellcomeLike", (/[?&]id=(\w+)/.exec(it.page) || [])[1]], ["wellcome", it.sub, any]);
+    if (it.src === "Internet Archive") P.push(["archiveItem", (/details\/([^/?#]+)/.exec(it.page) || [])[1]], ["archive", it.sub, any]);
+    return P; } };
+S.wellcomeLike = { label: "Wellcome", async fetch(id, p) { if (p > 1 || !id) return []; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images/${id}?include=withSimilarFeatures`)).json(); return (j.withSimilarFeatures || []).map(x => S.wellcome.item(x, "")); } };
+S.archiveItem = { label: "Internet Archive", fetch: (id, p) => p > 1 || !id ? [] : S.archive.files(id, "", "", "", 40) };
 
 // ---------- keywords + suggestions ----------
 // Active words: green, tap to switch off. Suggestions: tags photographers put on the Flickr photos you're looking at
@@ -201,7 +212,7 @@ async function boardsFor(id) {
 let flickrTags = new Map(), arenaBoards = [], keptLabels = new Map();   // keptLabels: labels of images kept this session (not stored)
 function setQueries(qs) { $("q").value = qs.join(", "); renderChips(); search(); }
 function renderChips() {
-  const qs = currentQueries();
+  const qs = currentQueries(); document.querySelector("header").classList.toggle("feed", mode !== "search"); if (mode !== "search") { $("active").innerHTML = $("chips").innerHTML = ""; return; }
   const a = $("active"); a.innerHTML = "";
   for (const w of qs) {
     const b = document.createElement("button"); b.className = "chip on"; b.textContent = w;
@@ -254,7 +265,7 @@ function suggestChannels(chs) {
 }
 
 // ---------- wall ----------
-let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, forYou = false, gifOnly = LS.get("gifOnly", false);
+let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, gifOnly = LS.get("gifOnly", false);
 const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 function resetWall() {
   const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
@@ -279,11 +290,11 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   (parallel, kept in its cache, nothing re-downloaded when you scroll back), started ONE SCREEN AHEAD of where you are,
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
-const GP = { max: 30, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1797579000";
+const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
+const BUILD = "1798061000";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
-setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
+if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
   el.textContent = `b${BUILD.slice(-4)} · ${GP.on.size}/${GP.vis.size} on · ${GP.vid} video · ${GP.ok}✓ ${GP.fail}✗ · ${Object.keys(GIFV).length} ready${GP.err ? " · " + GP.err : ""}`; }, 1000);
 const loaded = new Map();   // anim url -> Promise<bool> (fully downloaded and decodable)
 function preload(u) { if (!loaded.has(u)) loaded.set(u, new Promise(res => { const im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async";
@@ -294,7 +305,8 @@ function gifStart(d) {
     if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; v.src = "gifv/" + GIFV[id]; d._vid = v; }
     if (!d._vid.isConnected) d.append(d._vid); d._vid.play().catch(() => {}); GP.vid++; return;
   }
-  const want = d._anim; preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) d._im.src = want; });
+  const want = d._anim; if (d._still === BLANK) { if (d._im.src !== want) d._im.src = want; GP.ok++; return; }
+  preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) d._im.src = want; });
 }
 function gifStop(d) { if (d._vid) { d._vid.pause(); d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } if (d._im.src !== d._still) d._im.src = d._still; }
 function gpUpdate() {
@@ -303,15 +315,21 @@ function gpUpdate() {
   for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); } }
 }
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
+const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+// an endless wall must not fill the phone's memory: pictures more than ~3 screens away are let go and come back when you scroll there
+const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) { if (d._im.src === BLANK && d._still !== BLANK) d._im.src = d._still; } else if (!GP.on.has(d)) d._im.src = BLANK; } }, { rootMargin: "300% 0px 300% 0px" });
 function card(it) {
   const d = document.createElement("div"); d.className = "it"; if (it.arenaId) d.dataset.arena = it.arenaId;
-  const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = it.thumb;
-  im.onerror = () => { if (im.src !== it.img) im.src = it.img; else d.remove(); };
+  const im = new Image(); im.decoding = "async"; im.referrerPolicy = "no-referrer"; d._ar = it.ar > .2 && it.ar < 6 ? it.ar : 0; im.style.aspectRatio = d._ar || 1;
+  d._still = it.anim && it.anim === it.thumb ? BLANK : it.thumb; d._im = im; im.src = BLANK; farIO.observe(d);
+  im.onload = () => { if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
+  im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
-  x.onclick = e => { e.stopPropagation(); if (forYou) fy.less(it); if (it.board) SUR.rate(it.board, -.5); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
+  x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
   const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
-  d.append(im, x, s);
-  if (it.anim) { d._still = it.thumb; d._anim = it.anim; d._orig = it.img; d._im = im; gifIO.observe(d); }
+  const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this"); m.onclick = e => { e.stopPropagation(); LIKE.start(it); };
+  d.append(im, x, m, s);
+  if (it.anim) { d._anim = it.anim; d._orig = it.img; gifIO.observe(d); }
   d.onclick = () => {
     if (d.classList.contains("kept")) {                      // second tap: un-keep (only if not synced yet)
       const i = queue.findIndex(k => k.img === it.img);
@@ -321,7 +339,7 @@ function card(it) {
     }
     const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
       tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
-    learnKept(it.tags || []); if (forYou) fy.more(it); if (it.board) SUR.rate(it.board, 1);
+    learnKept(it.tags || []); TW.rate(it, 1);
     if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); learnKept(bs); });
     kept.push({ img: rec.img }); queue.push(rec); keptSet.add(it.img); save(); d.classList.add("kept");
     if (queue.length >= 20) sync(true);
@@ -330,13 +348,16 @@ function card(it) {
 }
 function save() { LS.set("kept", kept); LS.set("queue", queue); $("kept").textContent = `${kept.length} kept · ${queue.length} to sync`; }
 function add(items) {
+  let n = 0;
   for (const it of items) {
     const k = key(it.img);
     // the same page saved many times on Are.na = same picture: allow one image per source page
-    const pk = it.page && !/are\.na\/block\//.test(it.page) ? "page:" + it.page.replace(/[?#].*$/, "").replace(/\/$/, "") : null;
-    if (seenNow.has(k) || (pk && seenNow.has(pk)) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
-    seenNow.add(k); if (pk) seenNow.add(pk); pending.push(it);
+    const pk = it.src === "Are.na" && it.page && !/are\.na\/block\//.test(it.page) ? "page:" + it.page.replace(/[?#].*$/, "").replace(/\/$/, "") : null;
+    if (HATE.test([it.title, it.page, it.img, it.credit, ...(it.tags || [])].join(" "))) continue;
+    if (seenNow.has(k) || (pk && seenNow.has("p" + pk)) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
+    seenNow.add(k); if (pk) seenNow.add("p" + pk); n++; pending.splice(Math.max(0, pending.length - rnd(16)), 0, it);   // mix the sources
   }
+  return n;
 }
 // sources take turns so the wall stays mixed; items only ever append under the shortest column
 function drain() {
@@ -345,52 +366,37 @@ function drain() {
 }
 setInterval(drain, 90);
 
+// ---------- loading: never ends, never waits for the slowest ----------
+let mode = "search"; const rest = {};   // rest: a source that failed is left alone until this time
+async function searchPlan() { const qs = currentQueries(), L = await LIVE.get(), blogs = Object.entries(L.tumblr).sort((a, b) => b[1] - a[1]).map(b => b[0]).slice(0, 40), P = [];
+  for (const q of qs) { P.push(["pool", q], ["arena", q], ["flickr", q], ["wellcome", q], ["archive", q]); const n = (SRCH.n[q] = (SRCH.n[q] || 0) + 1); for (const b of blogs.slice((n - 1) * 4 % 40, (n - 1) * 4 % 40 + 4)) P.push(["tumblr", b, { tag: q, page: 1 + Math.floor((n - 1) / 10) }]); }
+  return P; }
+const SRCH = { n: {} };
 async function loadMore() {
-  if (loading) { loadMore.pend = true; return; } loading = true;
-  try { await loadMoreInner(); } catch (e) { $("status").textContent = "loading failed: " + e.message; }
-  finally { loading = false; if (loadMore.pend) { loadMore.pend = false; setTimeout(loadMore, 0); } }
+  if (loading) { loadMore.pend = true; return; } loading = true; const my = runId;
+  try { await loadMoreInner(my); } catch (e) { $("status").textContent = "loading failed: " + e.message; }
+  finally { loading = false; if (loadMore.pend || my !== runId) { loadMore.pend = false; setTimeout(loadMore, 0); } }
 }
-async function loadMoreInner() {
-  const my = runId, qs = (forYou || SUR.on) ? [] : currentQueries(); let errs = [];
-  const batches = [];
-  const plan = (SUR.on ? SUR.seeds() : forYou ? await fy.seeds() : qs.flatMap(q => Object.keys(S).filter(k => k !== "surprise" && k !== "taste").map(k => [k, q]))).filter(([k]) => !gifOnly || k === "arena" || k === "surprise");
-  if (my !== runId || ((forYou || SUR.on) && !plan.length)) { loading = false; return; }
-  for (const [k, q] of plan) { const s = S[k];
-    const id = k + "|" + q; if (exhausted[id]) continue;
-    const p = (s.page[q] || 0) + 1; s.page[q] = p;
-    batches.push(s.fetch(q, p).then(items => { if (!items.length) exhausted[id] = true; return items; })
-      .catch(e => { errs.push(s.label + (e.message.startsWith("NET:") ? " " + e.message.slice(4) + ", showing the rest" : /fetch/i.test(e.message) ? " couldn't be reached, showing the rest" : ": " + e.message)); return []; }));
-  }
-  const res = await Promise.all(batches);
-  if (my !== runId) { loading = false; return; }
-  // interleave: one from each batch in turn
-  const mixed = []; let any = true;
-  for (let i = 0; any; i++) { any = false; for (const b of res) if (b[i]) { mixed.push(b[i]); any = true; } }
-  learnTags(mixed.filter(x => x.src === "Flickr"));
-  add(mixed);
-  $("status").textContent = `${seenNow.size} images` + (viaMirror ? " · Are.na refused this connection: showing the wall's own copy of its boards" : "") + (errs.length ? " · " + [...new Set(errs)].join(" · ") : "");
-  $("more").textContent = batches.length || forYou || SUR.on ? "scroll for more" : "that's everything for these words";
-  loading = false;
-  // a site said "too busy": undo the page count for the failed sources and try again in a minute, without hammering it
-  if (errs.length) {
-    for (const [k, q] of plan) { const s = S[k]; if (errs.some(e => e.startsWith(s.label)) && s.page[q] > 0) s.page[q]--; }
-    clearTimeout(loadMore.retry);
-    const net = errs.some(e => /reached|refused|offline/.test(e)), again = () => { clearTimeout(loadMore.retry); if (my === runId) loadMore(); };
-    loadMore.retry = setTimeout(again, net ? 10000 : 60000);
-    if (net) { addEventListener("online", again, { once: true }); document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); }, { once: true }); }
-    $("status").textContent += net ? " · trying again in 10 s" : " · trying again in a minute";
-  }
+async function loadMoreInner(my) {
+  let plan = await (mode === "foryou" ? FY.plan() : mode === "surprise" ? SUR.plan() : mode === "like" ? LIKE.plan() : searchPlan()); if (my !== runId) return;
+  if (gifOnly) plan = plan.filter(([k]) => /^(pool|arena|board|tumblr|like|archive|archiveItem)$/.test(k));
+  plan = plan.filter(([k, q]) => !exhausted[k + "|" + q] && !((rest[S[k].label] || 0) > Date.now())); let got = 0; const bad = new Set();
+  const jobs = plan.map(async ([k, q, o]) => { const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = S[k]; s.page = s.page || {}; const p = (o && o.page) || (s.page[id] = (s.page[id] || 0) + 1);
+    try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif);
+      if (k !== "pool" && k !== "like" && mode !== "search") L = shuffle(L).slice(0, mode === "surprise" ? 6 : 12); if (mode === "search") learnTags(L.filter(x => x.src === "Flickr")); got += add(L); $("status").textContent = say(); }
+    catch (e) { bad.add(s.label); rest[s.label] = Date.now() + (s.label === "Tumblr" ? 4000 : 15000); } });
+  await Promise.race([Promise.all(jobs), sleep(7000)]); if (my !== runId) return;
+  const over = mode === "search" && !plan.length; $("more").textContent = over ? "that's everything for these words" : "loading more…";
+  $("status").textContent = say() + (bad.size && !seenNow.size ? " · " + [...bad].join(", ") + " not answering, trying again" : "");
+  if (!over && !got) { loadMore.dry = (loadMore.dry || 0) + 1; if (loadMore.dry < 40) setTimeout(() => my === runId && loadMore(), Math.min(8000, 600 * loadMore.dry)); else $("more").textContent = navigator.onLine ? "nothing new right now, scroll to try again" : "you're offline"; } else loadMore.dry = 0;
+  if (document.body.offsetHeight < innerHeight * 2.5 && got) setTimeout(() => my === runId && loadMore(), 400);
 }
-function search() {
-  const qs = currentQueries(); if (!qs.length) return;
-  setForYou(false); if (SUR.on) setSurprise(false);
-  runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = [];
-  LS.set("lastQ", $("q").value);
-  resetWall(); loadMore();
-  $("q").blur();
-}
-// infinite scroll: fetch the next page of every keyword when you get near the bottom
-addEventListener("scroll", () => { if (innerHeight + scrollY > document.body.offsetHeight - 1800 && pending.length < 10) loadMore(); }, { passive: true });
+const say = () => ({ foryou: "for you", surprise: "surprise", like: "more like the one you tapped", search: currentQueries().join(", ") })[mode] + ` · ${seenNow.size} images`;
+function restart() { runId++; exhausted = {}; SRCH.n = {}; loadMore.dry = 0; for (const s of Object.values(S)) s.page = {}; for (const b of Object.values(AR.buf)) { b.page = 0; b.end = false; b.items = []; b.mir = false; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = []; resetWall(); scrollTo(0, 0); renderChips(); loadMore(); }
+function setMode(m) { mode = m; $("fy").classList.toggle("on", m === "foryou"); $("sur").classList.toggle("on", m === "surprise"); if (m !== "search") { $("q").value = ""; if (m !== "like") LS.set("mode", m); } $("q").placeholder = "search everything"; restart(); }
+function search() { if (!currentQueries().length) return; LS.set("lastQ", $("q").value); $("q").blur(); setMode("search"); }
+// infinite scroll: ask for more well before the bottom
+addEventListener("scroll", () => { if (innerHeight + scrollY > document.body.offsetHeight - 3000 && pending.length < 12) { if ((loadMore.dry || 0) >= 40) loadMore.dry = 0; loadMore(); } }, { passive: true });
 
 // ---------- library sync (private GitHub repo) ----------
 const gh = (path, opt = {}) => fetch(`https://api.github.com/repos/${LS.get("repo", "Pogaldock/clip-fetch")}/${path}`,
@@ -433,8 +439,6 @@ $("sync").onclick = () => sync(false);
 $("unhide").onclick = () => { hidden.clear(); LS.set("hidden", []); $("nhid").textContent = 0; };
 addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sync(true); });   // sync when you leave the app
 save(); pullKnown();
-$("q").value = LS.get("lastQ", "");
-renderChips(); if ($("q").value) search();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 // ---------- Openverse sign-up from the phone ----------
@@ -459,95 +463,27 @@ $("ovcheck").onclick = async () => {
   catch (e) { $("ovstate").textContent = "Check failed: " + e.message; }
 };
 
-// ---------- surprise me ----------
-// Boards found by searching Are.na for photography/video looks (biggest, on-topic ones), then the feed wanders:
-// every few scrolls it takes an image on screen and adds the other boards it is saved on.
-
-SUR.init();
-function setSurprise(on) { SUR.on = on; $("sur").classList.toggle("on", on); if (on) { setForYou(false); $("q").value = ""; $("q").placeholder = "surprise me: scroll"; renderChips(); } }
-$("sur").onclick = () => {
-  if (SUR.on) return;
-  setSurprise(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
-  resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
-};
-
-// ---------- for you ----------
-// A feed built from everything you've kept: the labels in your library index (Flickr tags, Are.na board names,
-// your search words, photographers) are read into memory only, never saved on the phone or shown.
-// Each scroll picks a few labels at random, weighted by how often they appear in your picks, plus some rarely used ones
-// so it keeps surprising you. Keeping an image pushes its labels up, × pushes them down (this session only).
-const fy = {
-  w: null, used: new Map(), n: 0,
-  async load() {
-    if (this.w) return this.w;
-    const STOP = /^(person|people|man|woman|men|women|girl|boy|face|selfie|me|friends?|family|day|night|today|trip|travel|holiday|vacation|canon|nikon|sony|iphone|flickr|explore|explored|bestof\w*)$/;
-    const w = new Map(), bump = (k, kind, v) => {
-      // tidy: strip decoration (✱, quotes, mojibake), drop beat names from the laptop picker ("hook: ...") and long phrases
-      k = String(k || "").toLowerCase().replace(/[^\p{L}\p{N}@ '&.-]+/gu, " ").replace(/\s+/g, " ").trim();
-      if (!k || (kind !== "fl@" && (junkTag(k) || STOP.test(k) || !/[a-z]{3}/.test(k) || /:/.test(String(arguments[0])) || k.split(" ").length > 4))) return;
-      const id = kind + "|" + k; w.set(id, (w.get(id) || 0) + v); };
-    const addEntry = (e, recent) => {
-      const v = recent ? 1.5 : 1;
-      for (const t of e.tags || []) bump(t, e.src === "Are.na" ? "ar" : "fl", v);
-      for (const q of String(e.keywords || e.q || "").split(",")) bump(q, "both", 0.5 * v);
-      if (e.src === "Flickr" && e.credit) bump(String(e.credit).split(/\s*(?:·|Â·|â\S*)\s*(?:cc|$)/i)[0], "fl@", 0.7 * v);
-    };
-    if (LS.get("tok", "")) {
-      try {
-        const r = await gh("contents/phone-picks/library.jsonl", { headers: { Accept: "application/vnd.github.raw+json" } });
-        if (r.ok) { const lines = (await r.text()).split("\n").filter(Boolean); lines.forEach((l, i) => { try { addEntry(JSON.parse(l), i > lines.length - 150); } catch (e) {} }); }
-      } catch (e) {}
-    }
-    for (const e of queue) addEntry(e, true);
-    this.w = w; return w;
-  },
-  labelsOf(it) { const out = (it.tags || []).map(t => (it.src === "Are.na" ? "ar|" : "fl|") + String(t).toLowerCase().trim());
-    if (it.src === "Flickr" && it.credit) out.push("fl@|" + String(it.credit).split(/\s*(?:·|Â·|â\S*)\s*(?:cc|$)/i)[0].toLowerCase().trim()); return out; },
-  more(it) { if (!this.w) return; for (const id of this.labelsOf(it)) this.w.set(id, (this.w.get(id) || 0) + 2); },
-  less(it) { if (!this.w) return; for (const id of this.labelsOf(it)) if (this.w.has(id)) this.w.set(id, this.w.get(id) * 0.5); },
-  pick(entries) {
-    const tot = entries.reduce((a, [, v]) => a + v, 0); let r = Math.random() * tot;
-    for (const e of entries) { r -= e[1]; if (r <= 0) return e[0]; } return entries[entries.length - 1][0];
-  },
-  async seeds() {
-    const w = await this.load(); this.n++;
-    const taste = S.taste.items === null || S.taste.at < S.taste.items.length ? [["taste", "feed"]] : [];   // the taste feed comes first while it lasts
-    if (!w.size) { $("status").textContent = "for you needs your GitHub key in ⚙ (to read your library)"; return taste; }
-    // labels used in the last few scrolls rest for a bit, so the feed moves on
-    const fresh = [...w].filter(([id]) => !(this.n - (this.used.get(id) || -99) < 4));
-    const pool = fresh.length >= 6 ? fresh : [...w];
-    const top = pool.map(([id, v]) => [id, Math.pow(v, 0.8)]);
-    const tail = pool.filter(([, v]) => v <= 1.5).map(([id]) => [id, 1]);
-    const picked = new Set();
-    for (let i = 0; i < 4 && picked.size < pool.length; i++) picked.add(i === 3 && tail.length ? this.pick(tail) : this.pick(top));
-    const plan = [];
-    for (const id of picked) {
-      this.used.set(id, this.n);
-      const [kind, word] = [id.slice(0, id.indexOf("|")), id.slice(id.indexOf("|") + 1)];
-      if (kind === "ar") plan.push(["arena", word]);
-      else if (kind === "fl") plan.push(["flickr", word]);
-      else if (kind === "fl@") plan.push(["flickr", "@" + word]);
-      else plan.push(["arena", word], ["flickr", word]);
-    }
-    return [...taste, ...plan.slice(0, taste.length ? 2 : plan.length)];   // with the taste feed: a little live searching on the side
-  }
-};
-function setForYou(on) {
-  forYou = on; $("fy").classList.toggle("on", on);
-  if (on) { $("q").value = ""; $("q").placeholder = "for you"; renderChips(); }
-  else $("q").placeholder = "keywords, comma separated";
+// ---------- are the keys really working? ----------
+// Are.na and Openverse don't complain about a bad key, they just drop you to the tiny guest limit. So ask them, and say it plainly.
+async function checkKeys() {
+  const out = {}, show = () => { const el = $("keys"); if (el) el.innerHTML = [["Are.na", out.a], ["Flickr search", out.f], ["Library (GitHub)", out.g]].map(([n, s]) => `<p style="margin:6px 0;font-size:14px"><b style="color:${!s ? "#888" : s[0] ? "#0f0" : "#ff7a5c"}">${!s ? "…" : s[0] ? "✓" : "✗"} ${n}</b><br><span style="color:#aaa;font-size:13px">${esc(s ? s[1] : "checking")}</span></p>`).join(""); };
+  show();
+  const A = async () => { const k = LS.get("arenaKey", ""); if (!k) return out.a = [false, "no key on this phone: 30 requests a minute instead of 120"];
+    const r = await jget("https://api.are.na/v3/me", { headers: { Authorization: "Bearer " + k } }); out.a = r.ok ? [true, `key works (${r.headers.get("X-RateLimit-Tier") || "member"}, ${r.headers.get("X-RateLimit-Limit") || "120"} requests a minute)`] : r.status === 401 ? [false, "Are.na doesn't accept this key. Make a new one with the link below and paste it again"] : [false, "Are.na answered " + r.status + ", try again in a minute"]; };
+  const F = async () => { const t = await ovToken(true); if (!t) return out.f = [false, OV.why === "not registered" ? "no key on this phone: only 10 searches a day. Type your email below and tap Register" : "Openverse: " + OV.why + ". Tap Register again below"];
+    const j = await (await jget("https://api.openverse.org/v1/rate_limit/", { headers: { Authorization: "Bearer " + t } })).json(); if (j.verified !== false) { OV.wait = 0; delete rest.Flickr; } out.f = j.verified === false ? [false, "registered, but the email isn't confirmed: click the link in Openverse's email (check spam)"] : [true, `key works (${j.requests_today ?? 0} searches used today)`]; };
+  const G = async () => { if (!LS.get("tok", "")) return out.g = [false, "no key on this phone: picks can't sync and lib can't open"]; const r = await gh("contents/phone-picks/known.json", { method: "GET" });
+    out.g = r.ok ? [true, "key works"] : r.status === 401 ? [false, "the key has expired or was removed: make a new one on GitHub and paste it below"] : [false, r.status === 404 ? "the key works but can't see the library repo" : "GitHub answered " + r.status]; };
+  await Promise.all([[A, "a"], [F, "f"], [G, "g"]].map(async ([fn, k]) => { try { await fn(); } catch (e) { out[k] = [false, "couldn't check: no connection to it right now"]; } show(); })); return out;
 }
-$("fy").onclick = () => {
-  if (forYou) return;
-  if (SUR.on) setSurprise(false); setForYou(true); runId++; exhausted = {}; for (const s of Object.values(S)) { s.page = {}; if (s.boards) s.boards = {}; }
-  resetWall(); loadMore(); loadMore.again = setTimeout(() => loadMore(), 2500);
-};
+{ const h = document.createElement("div"); h.id = "keys"; const t = $("set").querySelector("h3"); t.after(h); $("gear").addEventListener("click", checkKeys); $("save").addEventListener("click", checkKeys); $("ovreg").addEventListener("click", () => setTimeout(checkKeys, 2500)); }
 
-// GIF button: only animated GIFs (Are.na boards; Flickr has none), shown moving
+// ---------- the two feeds ----------
+SUR.init();
+$("fy").onclick = () => setMode("foryou");       // tapping again starts a fresh one
+$("sur").onclick = () => setMode("surprise");
 $("gif").classList.toggle("on", gifOnly);
-$("gif").onclick = () => { gifOnly = !gifOnly; LS.set("gifOnly", gifOnly); $("gif").classList.toggle("on", gifOnly);
-  for (const k in S) { S[k].page = {}; } exhausted = {}; $("go").click(); };
-
+$("gif").onclick = () => { gifOnly = !gifOnly; LS.set("gifOnly", gifOnly); $("gif").classList.toggle("on", gifOnly); restart(); };
 
 // ---------- REEL MODE: one list of every search term in the reel, your library on the right ----------
 // Beats and their terms come from the reel pipeline (pipeline/picker/beats.json in the private repo); your library is phone-picks/library.jsonl.
@@ -614,7 +550,8 @@ function renderTerms() {
 // GIFs: a small animated copy while the tile is on screen, the still frame otherwise
 const gifSmall = u => { const m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u || ""); if (!m) return u;
   return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 240, fit: "inside", withoutEnlargement: true } } })); };
-const stillOf = e => /cloudfront\.net/.test(e.img) ? arenaStill(e.img) : e.img;
+const stillOf = e => { const u = e.img || ""; if (/cloudfront\.net/.test(u)) return arenaStill(u); if (/iiif\.wellcome/.test(u)) return u.replace("/full/max/", "/full/300,/");
+  if (/staticflickr/.test(u)) return u.replace(/(_[a-z])?\.(jpe?g|png)$/i, (m, a, x) => a === "_o" ? m : "_n." + x); if (/media\.tumblr\.com/.test(u)) return u.replace(/_1280\.(\w+)$/, (m, x) => "_" + (/gif/i.test(x) ? 250 : 400) + "." + x); return u; };
 function putIn(theme, e, term) {   // move an image into a theme (or take it out if it's already there)
   const was = whereIs(e.file); if (was) R.picks.themes[was] = R.picks.themes[was].filter(p => p.file !== e.file);
   if (was !== theme) (R.picks.themes[theme] = R.picks.themes[theme] || []).push({ file: e.file, term: term || "" });
@@ -673,6 +610,11 @@ let rqT; $("rq").addEventListener("input", () => { clearTimeout(rqT); rqT = setT
 // ---------- library tab: browse everything you've kept, tap to pick, copy the list to paste to Claude ----------
 // Copies one line per image: its library path (folder/file), which Claude can find in Drive and the library index.
 const LB = { lib: null, sel: LS.get("libSel", []) };
+async function waitingPicks() {   // synced, but not yet downloaded to Drive by the laptop
+  const r = await gh("contents/phone-picks/inbox"); if (!r.ok) return []; const L = (await r.json()).filter(f => /\.json$/.test(f.name)), out = [];
+  while (L.length) out.push(...(await Promise.all(L.splice(0, 6).map(async f => { try { return JSON.parse(await ghRaw("phone-picks/inbox/" + f.name)); } catch (e) { return []; } }))).flat());
+  return out.concat(queue).filter(e => e && e.img).map(e => ({ ...e, keywords: e.q, added: e.t, folder: "waiting", file: e.img, waiting: true }));
+}
 async function openLib() {
   if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (the library tab reads your library)"; return; }
   $("libv").classList.add("on");
@@ -680,6 +622,8 @@ async function openLib() {
     $("linfo").textContent = "loading your library…";
     try {
       LB.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
+      const have = new Set(LB.lib.map(e => key(e.img)));
+      try { const W = await waitingPicks(); for (const e of W) if (!have.has(key(e.img))) { have.add(key(e.img)); LB.lib.push(e); LB.waiting = (LB.waiting || 0) + 1; } } catch (e) {}
       const seen = new Set(); LB.lib = LB.lib.filter(e => { const k = e.folder + "/" + e.file; if (seen.has(k)) return false; seen.add(k); return true; });
       LB.lib.forEach(e => e._t = " " + [e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
       LB.lib.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
@@ -691,7 +635,7 @@ const refOf = e => e.folder + "/" + e.file;
 function libCount() { $("lcount").textContent = LB.sel.length ? `${LB.sel.length} picked` : "tap images to pick them"; LS.set("libSel", LB.sel); }
 function renderLib() {
   const q = $("lq").value.trim(); const list = q ? LB.lib.filter(e => matches(q, e)) : LB.lib;
-  $("linfo").textContent = `${list.length} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first`;
+  $("linfo").textContent = `${list.length} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first${LB.waiting ? ` · ${LB.waiting} waiting for the laptop to save them to Drive` : ""}`;
   const g = $("lgrid"); g.innerHTML = "";
   for (const e of list.slice(0, 3000)) {
     const d = document.createElement("div"), r = refOf(e), n = LB.sel.indexOf(r);
@@ -713,3 +657,6 @@ $("lcopy").onclick = async () => {
   catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`copied ${LB.sel.length} refs`); }
 };
 let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => LB.lib && renderLib(), 250); });
+
+// ---------- start: straight into the feed you used last (never an empty page) ----------
+setMode(LS.get("mode", "foryou") === "surprise" ? "surprise" : "foryou");
