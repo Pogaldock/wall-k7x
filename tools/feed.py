@@ -5,6 +5,8 @@
 # Work state (blog scores, numbers for each pooled image) lives on the "data" branch as one replaced commit, so the repo stays small.
 import json,os,io,re,time,html,random,hashlib,collections,concurrent.futures as cf,urllib.request,urllib.parse as U,sys
 import numpy as np
+BLOCK=np.load("taste/blocked.npy").astype(np.float32)   # pictures that must never come back (add more vectors to the file)
+HATE=re.compile(r"nazi|swasti|hakenkreuz|black.?sun|sonnenrad|schwarze.?sonne|hitler|third.?reich|waffen|\bss.?rune|kkk|ku.?klux|white.?power|aryan",re.I)
 T0=time.time(); SRC=json.load(open("taste/sources.json")); P=np.load("taste/picks.npy").astype(np.float32); G=np.array(json.load(open("taste/groups.json")))
 UA={"User-Agent":"Mozilla/5.0 (compatible; personal-image-wall/2.0)"}; POOL=6000; CHUNK=300
 ST=json.load(open("state/state.json")) if os.path.exists("state/state.json") else {"blogs":{},"people":{},"seen":[]}
@@ -93,31 +95,40 @@ def fetch(x):
 import torch,open_clip
 M,_,PRE=open_clip.create_model_and_transforms("ViT-B-32",pretrained="laion2b_s34b_b79k"); M.eval(); TOK=open_clip.get_tokenizer("ViT-B-32")
 BAD=["explicit pornography","a close-up photo of genitals","people having sex","a hardcore porn gif"]; OKT=["a photograph","an artwork","a graphic design","a portrait","a nude painting in a museum","an anatomical drawing","an abstract pattern","a body in a fashion photo"]
-with torch.no_grad(): TX=torch.nn.functional.normalize(M.encode_text(TOK(BAD+OKT)),dim=-1).numpy()
+CL=["a pretty sunset photo","a typical photo of flowers in a garden","a tourist landscape postcard photo","a wildlife photo of a bird","a telescope photo of a galaxy","a photo of a pet","a plate of food photo","a family snapshot","a stock photo"]
+NC=["an experimental photo","a blurry abstract photo","a strange close-up texture","a glitch image","a graphic poster","a surreal artwork","a scientific image","a vintage scan of an object","a portrait with coloured light","an eerie dark photo","a black and white pattern","typography"]
+HT=["a nazi swastika symbol","a black sun sonnenrad nazi symbol","a nazi flag","ss runes nazi insignia"]; HN=["a geometric symbol","a wheel","a logo","an optical illusion pattern","a mandala","a gear","a poster","a photograph","an artwork","text"]
+def tx(L):
+    with torch.no_grad(): return torch.nn.functional.normalize(M.encode_text(TOK(L)),dim=-1).numpy()
+def prob(E,a,b): z=E@np.concatenate([a,b]).T*100; z=np.exp(z-z.max(1,keepdims=True)); return z[:,:len(a)].sum(1)/z.sum(1)
+T_=[tx(l) for l in(BAD,OKT,CL,NC,HT,HN)]
+def veto(E): return (prob(E,T_[0],T_[1])>.5)|(prob(E,T_[4],T_[5])>.45)|((E@BLOCK.T).max(1)>.8)
+def cliche(E): return prob(E,T_[2],T_[3])
+BARS={"Internet Archive":.91,"Wellcome":.97}   # how strict per source (1 = as close as your picks are to each other)
 SP=P@P.T; SP[SP>.97]=-1; BAR=float(np.median(np.sort(SP,1)[:,-8:].mean(1))); print("bar",round(BAR,3),flush=True)
 KEEP,KE,TH=[],[],{}; tally=collections.defaultdict(lambda:[0,0])
 def judge(L):
     rnd=[]; 
     for x in L:
         h=H(x["img"])
-        if h in seen: continue
+        if h in seen or HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"]))): continue
         seen.add(h); x["id"]=h; rnd.append(x)
     ims=[]
     with cf.ThreadPoolExecutor(24) as ex: ims=list(ex.map(fetch,rnd))
     rnd=[(x,i) for x,i in zip(rnd,ims) if i is not None]; n=0
     for k in range(0,len(rnd),64):
         with torch.no_grad(): E=torch.nn.functional.normalize(M.encode_image(torch.stack([PRE(i) for _,i in rnd[k:k+64]])),dim=-1).numpy()
-        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1); z=E@TX.T*100; z=np.exp(z-z.max(1,keepdims=True)); z/=z.sum(1,keepdims=True); porn=z[:,:len(BAD)].sum(1)>.5
+        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1); bad=veto(E); cl=cliche(E)
         for j,(x,im) in enumerate(rnd[k:k+64]):
-            fit=s[j]>=BAR and not porn[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=BAR*.95)
+            fit=s[j]>=BAR*BARS.get(x["src"],1) and cl[j]<.5 and not bad[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=BAR*.95 and cl[j]<.5)
             if not fit or dup[j]: continue
             x["g"]=int(near[j]); x["s"]=round(float(s[j]),3); KEEP.append(x); KE.append(E[j]); TH[x["id"]]=im; n+=1
             if x.get("root"): ROOT[x["root"]]+=1
     print(f"  looked at {len(rnd)}, kept {n}, {time.time()-T0:.0f}s",flush=True)
-FIRST=not os.path.exists("state/pool.json"); k=2 if FIRST else 1
+FIRST=not os.path.exists("state/pool.json"); k=2 if FIRST or len(json.load(open("state/pool.json")))<4500 else 1
 print("flickr"); judge(run(flickr,pickw(ST["people"],70*k),5))
 print("wellcome"); judge(run(wellcome,random.sample(SRC["wellcome"],min(len(SRC["wellcome"]),10*k)),4))
-print("archive"); judge(run(archive,random.sample(SRC["archive"],min(len(SRC["archive"]),14*k)),4))
+print("archive"); judge(run(archive,random.sample(SRC["archive"],min(len(SRC["archive"]),20*k)),8))
 print("tumblr, known blogs"); judge(run(lambda b:tumblr(b,2*k),pickw(ST["blogs"],30*k),4))
 new=[b for b,_ in ROOT.most_common(200) if b not in ST["blogs"] and re.fullmatch(r"[a-z0-9-]{2,60}",b) and "deactivated" not in b][:30*k]
 print("tumblr, newly found blogs:",len(new)); judge(run(lambda b:tumblr(b,1,30),new,4))
@@ -128,7 +139,8 @@ ST["blogs"]={b:v for b,v in ST["blogs"].items() if b in SRC["tumblr"] or v[0]<20
 # ---- merge with the existing pool, drop near-copies, spread over the kinds of picks
 if not FIRST:
     old=json.load(open("state/pool.json")); oe=np.load("state/pool.npy").astype(np.float32); KEEP=KEEP+old; KE=list(KE)+list(oe)
-E=np.array(KE,np.float32); score=np.array([x["s"] for x in KEEP]); share=np.bincount(G,minlength=G.max()+1)/len(G)
+E=np.array(KE,np.float32); v=veto(E)|(cliche(E)>=.5)|np.array([bool(HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"])))) for x in KEEP]); print("removed by the filters:",int(v.sum()))
+KEEP=[x for x,b in zip(KEEP,v) if not b]; E=E[~v]; score=np.array([x["s"] for x in KEEP])*np.array([1.05 if x["src"]=="Internet Archive" else 1 for x in KEEP]); share=np.bincount(G,minlength=G.max()+1)/len(G)
 want={gg:max(60,int(POOL*np.sqrt(share[gg])/np.sqrt(share).sum())) for gg in range(len(share))}; got=collections.Counter(); subs=collections.Counter(); sel=[]
 for j in np.argsort(-(score+np.random.rand(len(score))*.04)):
     x=KEEP[j]; 
