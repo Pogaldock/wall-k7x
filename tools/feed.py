@@ -17,7 +17,13 @@ seen=set(ST["seen"]); H=lambda u:hashlib.md5(u.split("?")[0].encode()).hexdigest
 def g(u,t=25,n=3,raw=False):
     for a in range(n):
         try:
-            d=urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=t).read(12_000_000); return d if raw else d.decode("utf8","replace")
+            r=urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=min(t,12)); end=time.time()+t; d=b""
+            while True:   # a site that trickles data must not hold the job open: total time and size are both limited
+                c=r.read1(65536)
+                if not c: break
+                d+=c
+                if time.time()>end or len(d)>12_000_000: return None
+            return d if raw else d.decode("utf8","replace")
         except Exception as e:
             c=getattr(e,"code",0)
             if c in(404,403,410): break
@@ -127,46 +133,55 @@ def judge(L):
             x["g"]=int(near[j]); x["s"]=round(float(s[j]),3); KEEP.append(x); KE.append(E[j]); TH[x["id"]]=im; n+=1
             if x.get("root"): ROOT[x["root"]]+=1
     print(f"  looked at {len(rnd)}, kept {n}, {time.time()-T0:.0f}s",flush=True)
+OLD=(json.load(open("state/pool.json")),np.load("state/pool.npy").astype(np.float32)) if os.path.exists("state/pool.json") else None
+def count():   # add this source's results to the running score of each blog and photographer
+    for (s,sub),(a,b) in tally.items():
+        d=ST["blogs"] if s=="Tumblr" else ST["people"] if s=="Flickr" else None
+        if d is not None: o=d.setdefault(sub,[0,0]); o[0]+=a; o[1]+=b
+    ST["blogs"]={b:v for b,v in ST["blogs"].items() if b in SRC["tumblr"] or v[0]<20 or v[1]/v[0]>=.25}
+    ALL.update({k:v[:] for k,v in tally.items()}); tally.clear()
+ALL={}
+def publish():   # writes the feed and the work state; called after every source, so a stopped run still leaves its results
+    global O,L
+    K,Kv=list(KEEP),list(KE)
+    # ---- merge with the existing pool, drop near-copies, spread over the kinds of picks
+    if OLD:
+        old,oe=[dict(x) for x in OLD[0]],OLD[1]; s2=np.sort(oe@P.T,1)[:,-8:].mean(1); ng=G[np.argmax(oe@P.T,1)]
+        for x,a,b in zip(old,s2,ng): x["g"]=int(b); x["s"]=round(float(a/BAR[b]),3)
+        K=K+old; Kv=Kv+list(oe)
+    E=np.array(Kv,np.float32); v=veto(E)|(cliche(E)>=.5)|np.array([bool(HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"])))) for x in K]); print("removed by the filters:",int(v.sum()))
+    K=[x for x,b in zip(K,v) if not b]; E=E[~v]; score=np.array([x["s"] for x in K])*np.array([1.05 if x["src"]=="Internet Archive" else 1 for x in K]); share=np.bincount(G,minlength=G.max()+1)/len(G)
+    want={gg:max(60,int(POOL*np.sqrt(share[gg])/np.sqrt(share).sum())) for gg in range(len(share))}; got=collections.Counter(); subs=collections.Counter(); sel=[]
+    for j in np.argsort(-(score+np.random.rand(len(score))*.04)):
+        x=K[j]; 
+        if got[x["g"]]>=want[x["g"]] or subs[(x["src"],x["sub"])]>=120: continue
+        if sel and float((E[sel]@E[j]).max())>.94: continue
+        sel.append(int(j)); got[x["g"]]+=1; subs[(x["src"],x["sub"])]+=1
+    E=E[sel]; L=[dict(K[j]) for j in sel]; SS=E@E.T; np.fill_diagonal(SS,-1)
+    for i,x in enumerate(L): x.pop("root",None); x["sim"]=[L[j]["id"] for j in np.argsort(-SS[i])[:18]]
+    os.makedirs("state",exist_ok=True); ST["seen"]=list(seen)[-400000:]; json.dump(ST,open("state/state.json","w")); json.dump(L,open("state/pool.json","w")); np.save("state/pool.npy",E.astype(np.float16))
+    # every file is a fair mix: take turns between kinds of picks
+    by=collections.defaultdict(list); [by[x["g"]].append(x) for x in L]; [random.shuffle(v) for v in by.values()]; pos=[((n+random.random())/len(v),id(x),x) for v in by.values() for n,x in enumerate(v)]; O=[x for *_,x in sorted(pos,key=lambda p:p[:2])]
+    os.makedirs("feed/pool",exist_ok=True); [os.remove("feed/pool/"+f) for f in os.listdir("feed/pool")]
+    n=0
+    for k in range(0,len(O),CHUNK): json.dump(O[k:k+CHUNK],open(f"feed/pool/{n}.json","w"),separators=(",",":"),ensure_ascii=False); n+=1
+    # what the phone uses to keep going forever, live: sources with how often they fitted (used by "for you"; "surprise" ignores it)
+    rate=lambda v:round((v[1]+1)/(v[0]+4),2)
+    json.dump({"tumblr":{b:rate(v) for b,v in ST["blogs"].items()},"flickr":{p:rate(v) for p,v in ST["people"].items()},"wellcome":SRC["wellcome"],"archive":SRC["archive"]},open("feed/live.json","w"),separators=(",",":"))
+    R={"built":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime()),"n":len(O),"files":n,"new":len(TH),"gifs":sum(x["gif"] for x in O),"sources":dict(collections.Counter(x["src"] for x in O)),"blogs":len(ST["blogs"])}
+    json.dump(R,open("feed/pool/index.json","w")); print(R)
+
 FIRST=not os.path.exists("state/pool.json"); k=2 if FIRST or len(json.load(open("state/pool.json")))<4500 else 1
-print("flickr"); judge(run(flickr,pickw(ST["people"],70*k),5))
-print("wellcome"); judge(run(wellcome,random.sample(SRC["wellcome"],min(len(SRC["wellcome"]),10*k)),4))
-print("archive"); judge(run(archive,random.sample(SRC["archive"],min(len(SRC["archive"]),20*k)),8))
-print("tumblr, known blogs"); judge(run(lambda b:tumblr(b,2*k),pickw(ST["blogs"],30*k),4))
+print("flickr"); judge(run(flickr,pickw(ST["people"],70*k),5)); count(); publish()
+print("wellcome"); judge(run(wellcome,random.sample(SRC["wellcome"],min(len(SRC["wellcome"]),10*k)),4)); count(); publish()
+print("archive"); judge(run(archive,random.sample(SRC["archive"],min(len(SRC["archive"]),20*k)),8)); count(); publish()
+print("tumblr, known blogs"); judge(run(lambda b:tumblr(b,2*k),pickw(ST["blogs"],30*k),4)); count(); publish()
 new=[b for b,_ in ROOT.most_common(200) if b not in ST["blogs"] and re.fullmatch(r"[a-z0-9-]{2,60}",b) and "deactivated" not in b][:30*k]
-print("tumblr, newly found blogs:",len(new)); judge(run(lambda b:tumblr(b,1,30),new,4))
-for (s,sub),(a,b) in tally.items():
-    d=ST["blogs"] if s=="Tumblr" else ST["people"] if s=="Flickr" else None
-    if d is not None: o=d.setdefault(sub,[0,0]); o[0]+=a; o[1]+=b
-ST["blogs"]={b:v for b,v in ST["blogs"].items() if b in SRC["tumblr"] or v[0]<20 or v[1]/v[0]>=.25}
-# ---- merge with the existing pool, drop near-copies, spread over the kinds of picks
-if not FIRST:
-    old=json.load(open("state/pool.json")); oe=np.load("state/pool.npy").astype(np.float32); s2=np.sort(oe@P.T,1)[:,-8:].mean(1); ng=G[np.argmax(oe@P.T,1)]
-    for x,a,b in zip(old,s2,ng): x["g"]=int(b); x["s"]=round(float(a/BAR[b]),3)
-    KEEP=KEEP+old; KE=list(KE)+list(oe)
-E=np.array(KE,np.float32); v=veto(E)|(cliche(E)>=.5)|np.array([bool(HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"])))) for x in KEEP]); print("removed by the filters:",int(v.sum()))
-KEEP=[x for x,b in zip(KEEP,v) if not b]; E=E[~v]; score=np.array([x["s"] for x in KEEP])*np.array([1.05 if x["src"]=="Internet Archive" else 1 for x in KEEP]); share=np.bincount(G,minlength=G.max()+1)/len(G)
-want={gg:max(60,int(POOL*np.sqrt(share[gg])/np.sqrt(share).sum())) for gg in range(len(share))}; got=collections.Counter(); subs=collections.Counter(); sel=[]
-for j in np.argsort(-(score+np.random.rand(len(score))*.04)):
-    x=KEEP[j]; 
-    if got[x["g"]]>=want[x["g"]] or subs[(x["src"],x["sub"])]>=120: continue
-    if sel and float((E[sel]@E[j]).max())>.94: continue
-    sel.append(int(j)); got[x["g"]]+=1; subs[(x["src"],x["sub"])]+=1
-E=E[sel]; L=[KEEP[j] for j in sel]; SS=E@E.T; np.fill_diagonal(SS,-1)
-for i,x in enumerate(L): x.pop("root",None); x["sim"]=[L[j]["id"] for j in np.argsort(-SS[i])[:18]]
-os.makedirs("state",exist_ok=True); ST["seen"]=list(seen)[-400000:]; json.dump(ST,open("state/state.json","w")); json.dump(L,open("state/pool.json","w")); np.save("state/pool.npy",E.astype(np.float16))
-# every file is a fair mix: take turns between kinds of picks
-by=collections.defaultdict(list); [by[x["g"]].append(x) for x in L]; [random.shuffle(v) for v in by.values()]; pos=[((n+random.random())/len(v),id(x),x) for v in by.values() for n,x in enumerate(v)]; O=[x for *_,x in sorted(pos,key=lambda p:p[:2])]
-os.makedirs("feed/pool",exist_ok=True); [os.remove("feed/pool/"+f) for f in os.listdir("feed/pool")]
-n=0
-for k in range(0,len(O),CHUNK): json.dump(O[k:k+CHUNK],open(f"feed/pool/{n}.json","w"),separators=(",",":"),ensure_ascii=False); n+=1
-# what the phone uses to keep going forever, live: sources with how often they fitted (used by "for you"; "surprise" ignores it)
-rate=lambda v:round((v[1]+1)/(v[0]+4),2)
-json.dump({"tumblr":{b:rate(v) for b,v in ST["blogs"].items()},"flickr":{p:rate(v) for p,v in ST["people"].items()},"wellcome":SRC["wellcome"],"archive":SRC["archive"]},open("feed/live.json","w"),separators=(",",":"))
-R={"built":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime()),"n":len(O),"files":n,"new":len(TH),"gifs":sum(x["gif"] for x in O),"sources":dict(collections.Counter(x["src"] for x in O)),"blogs":len(ST["blogs"])}
-json.dump(R,open("feed/pool/index.json","w")); print(R)
+print("tumblr, newly found blogs:",len(new)); judge(run(lambda b:tumblr(b,1,30),new,4)); count(); publish()
+
 os.makedirs("out",exist_ok=True); from PIL import ImageOps
 for s in [None]+sorted({x["src"] for x in L}):
     a=[x for x in O if x["id"] in TH and (s is None or x["src"]==s)]; a=random.sample(a,min(48,len(a))); W=Image.new("RGB",(6*180,((len(a)+5)//6)*180))
     for i,x in enumerate(a): W.paste(ImageOps.fit(TH[x["id"]],(178,178)),(i%6*180,i//6*180))
     W.save(f"out/{(s or 'mix').replace(' ','_')}.jpg",quality=85)
-print(sorted(((k[1],v) for k,v in tally.items() if k[0]=="Tumblr" and v[0]>=15),key=lambda t:-t[1][1]/t[1][0])[:40])
+print(sorted(((k[1],v) for k,v in ALL.items() if k[0]=="Tumblr" and v[0]>=15),key=lambda t:-t[1][1]/t[1][0])[:40])
