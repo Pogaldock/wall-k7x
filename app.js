@@ -62,7 +62,7 @@ function arenaItem(b, board, title) {
   const gif = /gif/i.test(im.content_type || "") || /\.gif(\?|$)/i.test(full), big = (im.file_size || 0) > 4e6;
   return { thumb: gif ? arenaStill(full) : (im.small && im.small.src) || (im.display && im.display.url) || full, anim: gif && gifOnly ? (big ? arenaSmallGif(full) : full.split("?")[0]) : "", gif, img: full,
     ar: im.width && im.height ? im.width / im.height : 0, page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
-    arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), cap: [b.source && b.source.title, b.title, txt(b.description)].filter((x, i, a) => x && a.indexOf(x) === i).join(" | ").slice(0, 400), tags: title ? [title] : [], board };
+    arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), cap: [b.source && b.source.title, b.title, txt(b.description)].filter((x, i, a) => x && a.indexOf(x) === i).join(" | ").slice(0, 900), tags: title ? [title] : [], board };
 }
 async function arenaBoard(slug, title, anywhere) {   // 100 images per request, handed out 20 at a time
   const B = AR.buf[slug] = AR.buf[slug] || { items: [], page: 0, end: false };
@@ -132,7 +132,7 @@ const OWNBLOG = {"annafridacharlotte": "Frida Johansson", "hagiharatakuya": "Hag
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
 const ccName = (l, v) => !l ? "" : /pdm|public/i.test(l) ? "Public domain" : /cc0/i.test(l) ? "CC0" : ("CC " + l.replace(/^cc[- ]/i, "").toUpperCase() + (v ? " " + v : ""));
 function who(it) {
-  const c = String(it.credit || ""), cap = String(it.cap || "").replace(/\s+/g, " ").trim().slice(0, 400); let artist = it.by || "", license = it.lic || "", posted = "";
+  const c = String(it.credit || ""), cap = String(it.cap || "").replace(/\s+/g, " ").trim().slice(0, 900); let artist = it.by || "", license = it.lic || "", posted = "";
   if (it.src === "Flickr") { const [a, ...l] = c.split(" · "); posted = "Flickr"; artist = artist || a.trim(); license = license || l.join(" · "); }
   else if (it.src === "Tumblr") { posted = c; const o = OWNBLOG[c.replace(".tumblr.com", "")]; if (o && !/\b(via|by|source|inspired)\b/i.test(cap)) artist = o; }
   else if (it.src === "Wellcome") posted = "Wellcome Collection";
@@ -316,7 +316,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798095001";
+const BUILD = "1798099001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
