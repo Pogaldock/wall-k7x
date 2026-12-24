@@ -316,7 +316,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798113001";
+const BUILD = "1798120001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -347,7 +347,8 @@ function gifStop(d) { d._gl = 0; if (d._anim) dropPreload(d._anim); if (d._vid) 
 // 24 GIFs that arrived first could play, so the ones in front of you stayed black until you had scrolled past.
 const ORD = { t: 0, y: 0, dir: 1, near: new Set(),
   soon() { if (!ORD.t) ORD.t = setTimeout(() => { ORD.t = 0; ORD.run(); }, 60); },
-  dist(d) { const r = d.getBoundingClientRect(); if (r.bottom > 0 && r.top < innerHeight) return 0; const below = r.top >= innerHeight, px = below ? r.top - innerHeight : -r.bottom; return 1 + px * ((below ? 1 : -1) === ORD.dir ? 1 : 3); },
+  dist(d) { if (d.classList.contains("it") && ($("libv").classList.contains("on") || $("reel").classList.contains("on"))) return 1e6;   // the wall rests while lib or reel is open
+    const r = d.getBoundingClientRect(); if (r.bottom > 0 && r.top < innerHeight) return 0; const below = r.top >= innerHeight, px = below ? r.top - innerHeight : -r.bottom; return 1 + px * ((below ? 1 : -1) === ORD.dir ? 1 : 3); },
   run() {
     const by = set => { const L = []; for (const d of set) d.isConnected ? L.push([ORD.dist(d), d]) : set.delete(d); return L.sort((a, b) => a[0] - b[0]); };
     // still pictures
@@ -669,52 +670,92 @@ let rqT; $("rq").addEventListener("input", () => { clearTimeout(rqT); rqT = setT
 // ---------- library tab: browse everything you've kept, tap to pick, copy the list to paste to Claude ----------
 // Copies one line per image: its library path (folder/file), which Claude can find in Drive and the library index.
 const LB = { lib: null, sel: LS.get("libSel", []) };
-async function waitingPicks() {   // synced, but not yet downloaded to Drive by the laptop
-  const r = await gh("contents/phone-picks/inbox"); if (!r.ok) return []; const L = (await r.json()).filter(f => /\.json$/.test(f.name)), out = [];
-  while (L.length) out.push(...(await Promise.all(L.splice(0, 6).map(async f => { try { return JSON.parse(await ghRaw("phone-picks/inbox/" + f.name)); } catch (e) { return []; } }))).flat());
-  return out.concat(queue).filter(e => e && e.img).map(e => ({ ...e, keywords: e.q, added: e.t, folder: "waiting", file: e.img, waiting: true }));
+// Opening is instant: the whole list is kept on the phone (LIBC) and shown at once; what changed on GitHub is fetched behind it.
+// Only files that are new or changed are downloaded (GitHub's folder listing gives a fingerprint, "sha", for each file).
+const LIBC = { async get(k) { try { const r = await (await caches.open("lib1")).match("/__lib/" + k); return r ? await r.json() : null; } catch (e) { return null; } },
+  async set(k, v) { try { await (await caches.open("lib1")).put("/__lib/" + k, new Response(JSON.stringify(v))); } catch (e) {} } };
+const rows = t => t.split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
+const KEEP = ["img", "thumb", "ov", "page", "src", "credit", "credit_was", "artist", "license", "posted", "caption", "title", "desc", "tags", "keywords", "added", "folder", "file", "waiting"];
+const slim = e => { const o = {}; for (const k of KEEP) if (e[k] !== undefined && e[k] !== "") o[k] = e[k]; return o; };
+const libText = e => e._t || (e._t = " " + [e.artist, e.posted, e.caption, e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
+function libRefresh(say = () => {}) {   // one at a time; resolves true when the list changed
+  if (LB.busy) { LB.say = say; return LB.busy; } LB.say = say;
+  return LB.busy = (async () => {
+    const list = async p => { const r = await gh("contents/" + p); if (r.status === 404) return []; if (!r.ok) throw new Error("GitHub " + r.status); return r.json(); };
+    const [root, inbox, old] = await Promise.all([list("phone-picks"), list("phone-picks/inbox"), LIBC.get("files")]), O = old || {}, F = { sha: {}, inbox: {} };
+    const sha = n => (root.find(f => f.name === n) || {}).sha || "", same = n => sha(n) && O.sha && O.sha[n] === sha(n) && O[n];
+    const lib = same("library.jsonl") ? Promise.resolve(O["library.jsonl"]) : ghRaw("phone-picks/library.jsonl").then(t => rows(t).map(slim)), cr = same("credits.json") ? Promise.resolve(O["credits.json"]) : ghRaw("phone-picks/credits.json").then(JSON.parse).catch(() => ({}));
+    const L = inbox.filter(f => /\.json$/.test(f.name)), todo = []; let n = 0, failed = 0;
+    for (const f of L) { const k = f.name + "|" + f.sha; if (O.inbox && O.inbox[k]) F.inbox[k] = O.inbox[k]; else todo.push([f.name, k]); }
+    const total = todo.length, one = async () => { for (let t; (t = todo.shift());) { try { F.inbox[t[1]] = [].concat(JSON.parse(await ghRaw("phone-picks/inbox/" + t[0]))).filter(e => e && e.img).map(e => slim({ ...e, keywords: e.q, added: e.t })); } catch (e) { failed++; } LB.say(++n, total); } };
+    await Promise.all(Array.from({ length: 24 }, one)); F["library.jsonl"] = await lib; F["credits.json"] = await cr; F.sha = { "library.jsonl": sha("library.jsonl"), "credits.json": sha("credits.json") };
+    const C = F["credits.json"], have = new Set(), out = []; let waiting = 0;
+    for (const e of F["library.jsonl"]) { const k = e.folder + "/" + e.file; if (!have.has(k)) { have.add(k); have.add(key(e.img)); out.push({ ...e }); } }
+    for (const e of Object.values(F.inbox).flat()) if (!have.has(key(e.img))) { have.add(key(e.img)); out.push({ ...e, folder: "waiting", file: e.img, waiting: true }); waiting++; }
+    const fps = await Promise.all(out.map(e => fpOf(e.img)));
+    out.forEach((e, i) => { const r = C[fps[i]] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; });
+    out.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
+    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now();
+    if (changed) { LB.next = { lib: out, waiting, sig }; if (!failed) { await LIBC.set("files", F); await LIBC.set("list", { lib: out.map(slim), waiting, sig }); } }
+    return changed;
+  })().finally(() => { LB.busy = null; });
+}
+function libUse(x) {   // picks still on this phone (not synced yet) come first
+  const mine = queue.filter(e => e && e.img), h = new Set(mine.map(e => key(e.img)));
+  LB.sig = x.sig; LB.waiting = x.waiting + mine.length; LB.next = null; LB.nq = queue.length;
+  LB.lib = mine.map(e => ({ ...e, keywords: e.q, added: e.t, folder: "waiting", file: e.img, waiting: true })).reverse().concat(x.lib.filter(e => !h.has(key(e.img))));
 }
 async function openLib() {
   if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (the library tab reads your library)"; return; }
-  $("libv").classList.add("on");
+  $("libv").classList.add("on"); ORD.soon();
   if (LB.lib && LB.top !== undefined) { $("lgrid").scrollTop = LB.top; LB.top = undefined; return; }   // back from "more like this": same place
-  if (!LB.lib) {
-    $("linfo").textContent = "loading your library…";
-    try {
-      LB.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
-      const have = new Set(LB.lib.map(e => key(e.img))), CR = ghRaw("phone-picks/credits.json").then(JSON.parse).catch(() => ({}));
-      try { const W = await waitingPicks(); for (const e of W) if (!have.has(key(e.img))) { have.add(key(e.img)); LB.lib.push(e); LB.waiting = (LB.waiting || 0) + 1; } } catch (e) {}
-      const seen = new Set(); LB.lib = LB.lib.filter(e => { const k = e.folder + "/" + e.file; if (seen.has(k)) return false; seen.add(k); return true; });
-      const C = await CR; for (const e of LB.lib) { const r = C[await fpOf(e.img)] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; }
-      LB.lib.forEach(e => e._t = " " + [e.artist, e.posted, e.caption, e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
-      LB.lib.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
-    } catch (e) { $("linfo").textContent = "couldn't load: " + e.message; return; }
-  }
-  renderLib();
+  if (!LB.lib) { $("linfo").textContent = "loading your library…"; const c = await LIBC.get("list"); if (!LB.lib && LB.next) libUse(LB.next); if (c && c.lib && !LB.lib) libUse(c); }
+  if (LB.lib) { if (LB.next) libUse(LB.next); renderLib(); if (Date.now() - (LB.at || 0) < 60000 && LB.nq === queue.length) return; }
+  const first = !LB.lib;
+  try { const ch = await libRefresh((n, t) => { if (!LB.lib) $("linfo").textContent = `loading your library… ${n} of ${t}`; });
+    if ((ch || first) && LB.next) { if (first || $("lgrid").scrollTop < 60) { const s = $("lgrid").scrollTop; libUse(LB.next); renderLib(); $("lgrid").scrollTop = s; } else libInfo(); } }   // never moves the page under your finger
+  catch (e) { if (!LB.lib) $("linfo").textContent = "couldn't load: " + e.message; }
 }
+setTimeout(() => { if (LS.get("tok", "")) libRefresh().catch(() => {}); }, 3500);   // got ready while you scroll the wall
 const fpOf = async u => [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(u.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 const refOf = e => e.folder + "/" + e.file;
 function libCount() { $("lcount").textContent = LB.sel.length ? `${LB.sel.length} picked` : "tap images to pick them"; LS.set("libSel", LB.sel); }
+function libInfo() {
+  const q = $("lq").value.trim(), more = LB.next ? LB.next.lib.length - LB.lib.length : 0;
+  $("linfo").textContent = `${LB.n} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first${LB.waiting ? ` · ${LB.waiting} waiting for the laptop to save them to Drive` : ""}${LB.next ? ` · ${more > 0 ? more + " new" : "updated"}: tap here` : ""}`;
+  $("linfo").onclick = LB.next ? () => { libUse(LB.next); renderLib(); $("lgrid").scrollTop = 0; } : null;
+}
+// tiles are built as you scroll; a picture starts when its tile is on screen or within a screen and a half, and lets go if you fly past it
+const libIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target, im = d._im;
+  if (e.isIntersecting) { if (im.src === BLANK && d._still !== BLANK) { const r = d.getBoundingClientRect(); im.fetchPriority = r.top < innerHeight && r.bottom > 0 ? "high" : "low"; im.src = d._still; } }
+  else { if (!im.complete) im.src = BLANK; if (d._vid && !GP.on.has(d)) vidDrop(d); } } }, { root: $("lgrid"), rootMargin: "150% 0px" });
+const libMore = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) libBuild(); }, { root: $("lgrid"), rootMargin: "300% 0px" });
 function renderLib() {
-  const q = $("lq").value.trim(); const all = q ? LB.lib.filter(e => matches(q, e)) : LB.lib, noName = all.filter(e => !e.artist).length, list = LB.un ? all.filter(e => !e.artist) : all;
-  $("linfo").textContent = `${list.length} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first${LB.waiting ? ` · ${LB.waiting} waiting for the laptop to save them to Drive` : ""}`;
+  const q = $("lq").value.trim(); if (q) LB.lib.forEach(libText); const all = q ? LB.lib.filter(e => matches(q, e)) : LB.lib, noName = all.filter(e => !e.artist).length;
+  LB.list = LB.un ? all.filter(e => !e.artist) : all; LB.n = LB.list.length; LB.i = 0; libInfo();
   const u = $("lun"); u.textContent = LB.un ? "show all" : `${noName} with no confirmed artist`; u.onclick = () => { LB.un = !LB.un; renderLib(); };
-  const g = $("lgrid"); g.innerHTML = "";
-  for (const e of list.slice(0, 3000)) {
+  const g = $("lgrid"); g.querySelectorAll("div").forEach(d => { libIO.unobserve(d); gifIO.unobserve(d); GP.vis.delete(d); GP.on.delete(d); vidDrop(d); }); libMore.disconnect(); g.innerHTML = ""; g.scrollTop = 0;
+  libBuild(); libCount();
+}
+function libBuild() {
+  const g = $("lgrid"), f = document.createDocumentFragment(), part = LB.list.slice(LB.i, LB.i + 90); LB.i += part.length; let last;
+  for (const e of part) {
     const d = document.createElement("div"), r = refOf(e), n = LB.sel.indexOf(r);
-    if (n >= 0) { d.classList.add("on"); d.dataset.n = n + 1; } if (isGif(e)) d.classList.add("gif");
-    const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
-    im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
+    if (n >= 0) { d.classList.add("on"); d.dataset.n = n + 1; } const gif = isGif(e) || /\.gif$/i.test(e.thumb || ""); if (gif) d.classList.add("gif");
+    const im = d._im = new Image(), tg = gif && /media\.tumblr\.com/.test(e.img); im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = BLANK;
+    d._still = tg ? BLANK : stillOf(e);
+    if (tg) { const st = stillOf(e); d._anim = st !== e.img ? st : /\.gif$/i.test(e.thumb || "") ? e.thumb : e.img; d._orig = e.img; }   // Tumblr GIF: its light video copy, playing
+    im.onerror = () => { if (im.src !== e.img && !tg) d._still = im.src = e.img; else { GP.vis.delete(d); GP.on.delete(d); d.remove(); } }; d.append(im);
     const c = document.createElement("i"); c.className = e.artist ? "c" : "c no"; c.textContent = e.artist || "? " + e.posted; d.append(c);
     d.onclick = () => { if (LB.sel.indexOf(r) < 0) toast(creditLine(e)); const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
     const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this");
     m.onclick = ev => { ev.stopPropagation(); LB.top = g.scrollTop; $("libv").classList.remove("on"); toast("finding more like it…"); LIKE.fromLib(e); }; d.append(m);
-    d._r = r; g.appendChild(d);
+    d._r = r; f.appendChild(d); last = d; libIO.observe(d); if (tg) gifIO.observe(d);
   }
-  libCount();
+  g.appendChild(f); libMore.disconnect(); if (last && LB.i < LB.list.length) libMore.observe(last);
 }
 function renderNums() { $("lgrid").querySelectorAll("div").forEach(d => { const n = LB.sel.indexOf(d._r); d.classList.toggle("on", n >= 0); if (n >= 0) d.dataset.n = n + 1; }); }
-$("libBtn").onclick = openLib; $("lclose").onclick = () => $("libv").classList.remove("on");
+$("libBtn").onclick = openLib; $("lclose").onclick = () => { $("libv").classList.remove("on"); ORD.soon(); };
 $("lclear").onclick = () => { LB.sel = []; renderNums(); libCount(); };
 $("lcopy").onclick = async () => {
   if (!LB.sel.length) { toast("pick some images first"); return; }
