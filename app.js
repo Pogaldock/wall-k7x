@@ -192,10 +192,20 @@ const FY = { labels: null, recent: [],
 // ---------- more like this one ----------
 const LIKE = { it: null, q: [], n: 0, done: new Set(),
   start(it) { this.it = it; this.q = [...(it.sim || [])]; this.n = 0; this.done = new Set(this.q); setMode("like"); },
+  // from the library: its closest feed images (worked out overnight) + live ones from wherever it came from
+  async fromLib(e) {
+    const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
+    const it = { ...e, tags: e.tags || [], sim: [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, sub: e.src === "Flickr" ? String(e.credit || "").split(" · ")[0].trim() : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
+    if (e.src === "Flickr" && it.sub) it.ov = it.ov || "lib"; it.blog = blog;
+    try { this.lib = this.lib || await fetch("feed/lib-sim.json", { cache: "no-cache" }).then(r => r.json());
+      const h = [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(e.img.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12); it.sim = this.lib[h] || []; } catch (x) {}
+    if (!it.sim.length) { await POOL.all(); const k = key(e.img), m = [...POOL.by.values()].find(x => key(x.img) === k); if (m) it.sim = m.sim; }
+    this.start(it); },
   async next() { await POOL.all(); const out = []; if (!this.q.length && !this.done.size) { const s = POOL.by.get(this.it.id); if (s) { this.q = [...s.sim]; } }
     while (this.q.length && out.length < 24) { const x = POOL.by.get(this.q.shift()); if (!x) continue; out.push(POOL.norm(x)); if (this.done.size < 600) for (const k of x.sim.slice(0, 6)) if (!this.done.has(k)) { this.done.add(k); this.q.push(k); } } return out; },
   async plan() { const it = this.it, P = [["like", "x"]], any = { anywhere: true }; this.n++;
     if (it.src === "Tumblr") { for (const b of new Set([it.root || it.credit.replace(".tumblr.com", ""), it.sub])) if (b) P.push(["tumblr", b, any]); if (it.tags && it.tags.length && it.sub && this.n < 6) P.push(["tumblr", it.sub, { tag: it.tags[(this.n - 1) % it.tags.length] }]); }
+    if (it.blog && it.src !== "Tumblr") P.push(["tumblr", it.blog, any]);
     if (it.arenaId) { if (!this.boards || this.for !== it) { this.for = it; this.boards = shuffle((await boardsOf(it.arenaId).catch(() => [])).filter(b => b.open && b.length > 5 && b.length < 3000)); } for (let i = 0; i < 2; i++) { const b = this.boards[((this.n - 1) * 2 + i) % (this.boards.length || 1)]; if (b) P.push(["board", b.slug, any]); } }
     if (it.src === "Flickr" && it.ov) P.push(["flickr", "@" + it.sub]);
     if (it.src === "Flickr" && it.tags && it.tags.length) P.push(["flickr", it.tags.slice(0, 2).join(" ")]);
@@ -290,7 +300,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798088002";
+const BUILD = "1798089003";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -623,6 +633,7 @@ async function waitingPicks() {   // synced, but not yet downloaded to Drive by 
 async function openLib() {
   if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (the library tab reads your library)"; return; }
   $("libv").classList.add("on");
+  if (LB.lib && LB.top !== undefined) { $("lgrid").scrollTop = LB.top; LB.top = undefined; return; }   // back from "more like this": same place
   if (!LB.lib) {
     $("linfo").textContent = "loading your library…";
     try {
@@ -648,6 +659,8 @@ function renderLib() {
     const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
     d.onclick = () => { const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
+    const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this");
+    m.onclick = ev => { ev.stopPropagation(); LB.top = g.scrollTop; $("libv").classList.remove("on"); toast("finding more like it…"); LIKE.fromLib(e); }; d.append(m);
     d._r = r; g.appendChild(d);
   }
   libCount();

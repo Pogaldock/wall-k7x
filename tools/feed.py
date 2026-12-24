@@ -161,6 +161,8 @@ def publish():   # writes the feed and the work state; called after every source
     os.makedirs("feed/pool",exist_ok=True); [os.remove("feed/pool/"+f) for f in os.listdir("feed/pool")]
     n=0
     for k in range(0,len(O),CHUNK): json.dump(O[k:k+CHUNK],open(f"feed/pool/{n}.json","w"),separators=(",",":"),ensure_ascii=False); n+=1
+    # "more like this" from the library: for each of his picks, the closest images in the feed (picks are named by a fingerprint of their address)
+    PI=json.load(open("taste/pick_ids.json")); near=P@E.T; json.dump({i:[L[j]["id"] for j in np.argsort(-r)[:14]] for i,r in zip(PI,near)},open("feed/lib-sim.json","w"),separators=(",",":"))
     # what the phone uses to keep going forever, live: sources with how often they fitted (used by "for you"; "surprise" ignores it)
     rate=lambda v:round((v[1]+1)/(v[0]+4),2)
     json.dump({"tumblr":{b:rate(v) for b,v in ST["blogs"].items()},"flickr":{p:rate(v) for p,v in ST["people"].items()},"wellcome":SRC["wellcome"],"archive":SRC["archive"]},open("feed/live.json","w"),separators=(",",":"))
