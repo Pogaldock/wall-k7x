@@ -176,7 +176,7 @@ const SUR = { len: {}, pool: ["digicam-pix", "cyberdecks-digicams-tactile-device
 
 // ---------- for you: taste, without an end ----------
 // Checked images first (the pool), mixed with live ones from the blogs that fit you best and boards/words from your library.
-const FY = { labels: null,
+const FY = { labels: null, recent: [],
   async load() {   // labels of your library, read into memory only (needs the GitHub key; the feed works without)
     if (this.labels) return this.labels; const w = new Map(), bump = (id, v) => w.set(id, (w.get(id) || 0) + v);
     if (LS.get("tok", "")) try { const r = await gh("contents/phone-picks/library.jsonl", { headers: { Accept: "application/vnd.github.raw+json" } });
@@ -185,7 +185,7 @@ const FY = { labels: null,
   pickW(L) { let r = Math.random() * L.reduce((a, x) => a + x[1], 0); for (const x of L) if ((r -= x[1]) <= 0) return x[0]; return L[0] && L[0][0]; },
   async plan() { const L = await LIVE.get(); if (!this.asked) { this.asked = true; this.load(); }
     const blogs = Object.entries(L.tumblr).filter(b => b[1] >= .55).map(([b, v]) => [b, v * v * TW.of({ src: "Tumblr", sub: b })]), P = [["pool", "feed"]], dry = POOL.idx && !POOL.left.length && POOL.buf.length < 24;
-    for (let i = 0; i < (dry ? 4 : 1) && blogs.length; i++) P.push(["tumblr", this.pickW(blogs), { anywhere: true }]);
+    for (let i = 0; i < (dry ? 8 : 3); i++) { const L = blogs.filter(b => !this.recent.includes(b[0])); if (!L.length) break; const b = this.pickW(L); this.recent.push(b); if (this.recent.length > Math.min(24, blogs.length - 4)) this.recent.shift(); P.push(["tumblr", b, { anywhere: true }]); }   // several blogs, a few images each, no repeats for a while
     for (let i = 0; i < (dry ? 3 : 1); i++) { const lab = this.labels && this.labels.length ? this.pickW(this.labels.map(([k, v]) => [k, Math.pow(v, .8)])) : null; if (lab) P.push([lab.slice(0, lab.indexOf("|")), lab.slice(lab.indexOf("|") + 1)]); }
     return P; } };
 
@@ -290,7 +290,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798088000";
+const BUILD = "1798088002";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -360,8 +360,12 @@ function add(items) {
 // sources take turns so the wall stays mixed; items only ever append under the shortest column
 function drain() {
   if (!pending.length) return;
-  for (let i = 0; i < 4 && pending.length; i++) shortest().appendChild(card(pending.shift()));
+  for (let i = 0; i < 4 && pending.length; i++) {
+    const who = x => x.src + "|" + (x.board || x.credit || ""), k = pending.slice(0, 80).findIndex(x => !drain.last.includes(who(x)));   // one blog or board never floods the screen
+    if (k < 0 && mode !== "like" && pending.length < 80 && loading) break;   // more is on its way: wait for something else
+    const it = pending.splice(Math.max(0, k), 1)[0]; drain.last.push(who(it)); if (drain.last.length > 9) drain.last.shift(); shortest().appendChild(card(it)); }
 }
+drain.last = [];
 setInterval(drain, 90);
 
 // ---------- loading: never ends, never waits for the slowest ----------
@@ -381,7 +385,7 @@ async function loadMoreInner(my) {
   plan = plan.filter(([k, q]) => !exhausted[k + "|" + q] && !((rest[S[k].label] || 0) > Date.now())); let got = 0; const bad = new Set();
   const jobs = plan.map(async ([k, q, o]) => { const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = S[k]; s.page = s.page || {}; const p = (o && o.page) || (s.page[id] = (s.page[id] || 0) + 1);
     try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif);
-      if (k !== "pool" && k !== "like" && mode !== "search") L = shuffle(L).slice(0, mode === "surprise" ? 6 : 12); if (mode === "search") learnTags(L.filter(x => x.src === "Flickr")); got += add(L); $("status").textContent = say(); }
+      if (k !== "pool" && k !== "like" && mode !== "search") L = shuffle(L).slice(0, mode === "foryou" && k === "tumblr" ? 4 : mode === "surprise" ? 6 : 12); if (mode === "search") learnTags(L.filter(x => x.src === "Flickr")); got += add(L); $("status").textContent = say(); }
     catch (e) { bad.add(s.label); rest[s.label] = Date.now() + (s.label === "Tumblr" ? 4000 : 15000); } });
   await Promise.race([Promise.all(jobs), sleep(7000)]); if (my !== runId) return;
   const over = mode === "search" && !plan.length; $("more").textContent = over ? "that's everything for these words" : "loading more…";
