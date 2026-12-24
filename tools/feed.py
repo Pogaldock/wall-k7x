@@ -1,18 +1,17 @@
 # The overnight feed. Runs on GitHub's free machines (this public repo), never on the phone.
 #   1. gathers images from Tumblr, Flickr, Wellcome Collection and the Internet Archive (lists: taste/sources.json)
 #   2. an image model (CLIP) compares each one with the picks already kept (taste/picks.npy: numbers only, no pictures)
+#   No censoring, on purpose: nothing is blocked for nudity, symbols or subject. He hides what he does not want himself.
 #   3. only close ones go in feed/pool/*.json, spread over the different kinds of picks; the wall just opens those files
 # Work state (blog scores, numbers for each pooled image) lives on the "data" branch as one replaced commit, so the repo stays small.
 import json,os,io,re,time,html,random,hashlib,collections,concurrent.futures as cf,urllib.request,urllib.parse as U,sys
 import numpy as np
-BLOCK=np.load("taste/blocked.npy").astype(np.float32)   # pictures that must never come back (add more vectors to the file)
-HATE=re.compile(r"nazi|swasti|hakenkreuz|black.?sun|sonnenrad|schwarze.?sonne|hitler|third.?reich|waffen|\bss.?rune|kkk|ku.?klux|white.?power|aryan",re.I)
 T0=time.time(); SRC=json.load(open("taste/sources.json")); P=np.load("taste/picks.npy").astype(np.float32); G=np.array(json.load(open("taste/groups.json")))
 UA={"User-Agent":"Mozilla/5.0 (compatible; personal-image-wall/2.0)"}; POOL=6000; CHUNK=300
 ST=json.load(open("state/state.json")) if os.path.exists("state/state.json") else {"blogs":{},"people":{},"seen":[]}
 for b,v in SRC["tumblr"].items(): ST["blogs"].setdefault(b,v)
 for p in SRC["flickr_people"]: ST["people"].setdefault(p,[0,0])
-if ST.get("v")!=3: ST["v"]=3; ST["seen"]=[x["id"] for x in json.load(open("state/pool.json"))] if os.path.exists("state/pool.json") else []   # new pass marks: look at everything again
+if ST.get("v")!=4: ST["v"]=4; ST["seen"]=[x["id"] for x in json.load(open("state/pool.json"))] if os.path.exists("state/pool.json") else []   # new pass marks: look at everything again
 seen=set(ST["seen"]); H=lambda u:hashlib.md5(u.split("?")[0].encode()).hexdigest()[:12]
 def g(u,t=25,n=3,raw=False):
     for a in range(n):
@@ -101,16 +100,13 @@ def fetch(x):
     except Exception: return None
 import torch,open_clip
 M,_,PRE=open_clip.create_model_and_transforms("ViT-B-32",pretrained="laion2b_s34b_b79k"); M.eval(); TOK=open_clip.get_tokenizer("ViT-B-32")
-BAD=["explicit pornography","a close-up photo of genitals","people having sex","a hardcore porn gif"]; OKT=["a photograph","an artwork","a graphic design","a portrait","a nude painting in a museum","an anatomical drawing","an abstract pattern","a body in a fashion photo"]
 CL=["a pretty sunset photo","a typical photo of flowers in a garden","a tourist landscape postcard photo","a wildlife photo of a bird","a telescope photo of a galaxy","a photo of a pet","a plate of food photo","a family snapshot","a stock photo"]
 NC=["an experimental photo","a blurry abstract photo","a strange close-up texture","a glitch image","a graphic poster","a surreal artwork","a scientific image","a vintage scan of an object","a portrait with coloured light","an eerie dark photo","a black and white pattern","typography"]
-HT=["a nazi swastika symbol","a black sun sonnenrad nazi symbol","a nazi flag","ss runes nazi insignia"]; HN=["a geometric symbol","a wheel","a logo","an optical illusion pattern","a mandala","a gear","a poster","a photograph","an artwork","text"]
 def tx(L):
     with torch.no_grad(): return torch.nn.functional.normalize(M.encode_text(TOK(L)),dim=-1).numpy()
 def prob(E,a,b): z=E@np.concatenate([a,b]).T*100; z=np.exp(z-z.max(1,keepdims=True)); return z[:,:len(a)].sum(1)/z.sum(1)
-T_=[tx(l) for l in(BAD,OKT,CL,NC,HT,HN)]
-def veto(E): return (prob(E,T_[0],T_[1])>.5)|(prob(E,T_[4],T_[5])>.45)|((E@BLOCK.T).max(1)>.8)
-def cliche(E): return prob(E,T_[2],T_[3])
+T_=[tx(l) for l in(CL,NC)]
+def cliche(E): return prob(E,T_[0],T_[1])
 BARS={"Internet Archive":.94}   # how strict per source (1 = as close as your picks are to each other)
 # the pass mark is set per kind of pick (posters and objects are naturally less alike than gradients): as close as a typical pick of that kind
 SP=P@P.T; SP[SP>.97]=-1; own=np.sort(SP,1)[:,-8:].mean(1); BAR=np.array([np.quantile(own[G==k],.45) if (G==k).any() else 1 for k in range(G.max()+1)],np.float32); print("pass marks",BAR.round(2).tolist(),flush=True)
@@ -119,16 +115,16 @@ def judge(L):
     rnd=[]; 
     for x in L:
         h=H(x["img"])
-        if h in seen or HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"]))): continue
+        if h in seen: continue
         seen.add(h); x["id"]=h; rnd.append(x)
     ims=[]
     with cf.ThreadPoolExecutor(24) as ex: ims=list(ex.map(fetch,rnd))
     rnd=[(x,i) for x,i in zip(rnd,ims) if i is not None]; n=0
     for k in range(0,len(rnd),64):
         with torch.no_grad(): E=torch.nn.functional.normalize(M.encode_image(torch.stack([PRE(i) for _,i in rnd[k:k+64]])),dim=-1).numpy()
-        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1)/BAR[near]; bad=veto(E); cl=cliche(E)
+        S=E@P.T; near=G[np.argmax(S,1)]; dup=S.max(1)>.955; s=np.sort(S,1)[:,-8:].mean(1)/BAR[near]; cl=cliche(E)
         for j,(x,im) in enumerate(rnd[k:k+64]):
-            fit=s[j]>=BARS.get(x["src"],1) and cl[j]<.5 and not bad[j]; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=.95 and cl[j]<.5)
+            fit=s[j]>=BARS.get(x["src"],1) and cl[j]<.5; t=tally[(x["src"],x["sub"])]; t[0]+=1; t[1]+=int(s[j]>=.95 and cl[j]<.5)
             if not fit or dup[j]: continue
             x["g"]=int(near[j]); x["s"]=round(float(s[j]),3); KEEP.append(x); KE.append(E[j]); TH[x["id"]]=im; n+=1
             if x.get("root"): ROOT[x["root"]]+=1
@@ -149,7 +145,7 @@ def publish():   # writes the feed and the work state; called after every source
         old,oe=[dict(x) for x in OLD[0]],OLD[1]; s2=np.sort(oe@P.T,1)[:,-8:].mean(1); ng=G[np.argmax(oe@P.T,1)]
         for x,a,b in zip(old,s2,ng): x["g"]=int(b); x["s"]=round(float(a/BAR[b]),3)
         K=K+old; Kv=Kv+list(oe)
-    E=np.array(Kv,np.float32); v=veto(E)|(cliche(E)>=.5)|np.array([bool(HATE.search(U.unquote(" ".join([x["title"],x["page"],x["img"],x["credit"]]+x["tags"])))) for x in K]); print("removed by the filters:",int(v.sum()))
+    E=np.array(Kv,np.float32); v=cliche(E)>=.5; print("removed by the filters:",int(v.sum()))
     K=[x for x,b in zip(K,v) if not b]; E=E[~v]; score=np.array([x["s"] for x in K])*np.array([1.05 if x["src"]=="Internet Archive" else 1 for x in K]); share=np.bincount(G,minlength=G.max()+1)/len(G)
     want={gg:max(60,int(POOL*np.sqrt(share[gg])/np.sqrt(share).sum())) for gg in range(len(share))}; got=collections.Counter(); subs=collections.Counter(); sel=[]
     for j in np.argsort(-(score+np.random.rand(len(score))*.04)):

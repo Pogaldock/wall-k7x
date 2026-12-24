@@ -35,7 +35,6 @@ const sizeTo = (u, big) => u;   // (kept simple: each source hands out its own s
 
 // Are.na. Boards and their images come from its current API (v3); finding boards by word still uses the old free search,
 // because the new one is for paying members. The answers say which limit applies ("tier"), so a key that isn't accepted shows up.
-const HATE = /nazi|swasti|hakenkreuz|black.?sun|sonnenrad|schwarze.?sonne|hitler|third.?reich|waffen|\bss.?rune|kkk|ku.?klux|white.?power|aryan/i;   // never shown, from any source
 const AR = { wait: 0, tier: "", found: new Map(), buf: {}, len: {}, mir: null };
 async function arenaGet(path) {
   if (Date.now() < AR.wait) throw new Error("resting");
@@ -291,7 +290,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798062000";
+const BUILD = "1798088000";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -353,7 +352,6 @@ function add(items) {
     const k = key(it.img);
     // the same page saved many times on Are.na = same picture: allow one image per source page
     const pk = it.src === "Are.na" && it.page && !/are\.na\/block\//.test(it.page) ? "page:" + it.page.replace(/[?#].*$/, "").replace(/\/$/, "") : null;
-    if (HATE.test([it.title, it.page, it.img, it.credit, ...(it.tags || [])].join(" "))) continue;
     if (seenNow.has(k) || (pk && seenNow.has("p" + pk)) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
     seenNow.add(k); if (pk) seenNow.add("p" + pk); n++; pending.splice(Math.max(0, pending.length - rnd(16)), 0, it);   // mix the sources
   }
