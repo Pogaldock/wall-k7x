@@ -8,7 +8,7 @@ async def page(p,b,init="",routes=()):
     pg.on("pageerror",lambda e:pg.errs.append(str(e)[:300])); 
     for u,f in routes: await pg.route(u,f)
     await pg.add_init_script(init); return pg
-Q="""()=>{const c={};document.querySelectorAll('.it .s').forEach(s=>{const k=s.textContent.split(' · ')[0];c[k]=(c[k]||0)+1});const v=[...document.querySelectorAll('.it')].filter(d=>{const r=d.getBoundingClientRect();return r.top<innerHeight&&r.bottom>0});return {cards:document.querySelectorAll('.it').length,src:c,onscreen:v.length,loaded:v.filter(d=>d._im.naturalWidth>1).length,status:document.getElementById('status').textContent,more:document.getElementById('more').textContent}}"""
+Q="""()=>{const c={};document.querySelectorAll('.it .s').forEach(s=>{const k=s.textContent.split(' · ')[0];c[k]=(c[k]||0)+1});const v=[...document.querySelectorAll('.it')].filter(d=>{const r=d.getBoundingClientRect();return r.top<innerHeight&&r.bottom>0});return {cards:document.querySelectorAll('.it').length,src:c,onscreen:v.length,loaded:v.filter(d=>(d._vid&&d._vid.readyState>1)||d._im.naturalWidth>1).length,status:document.getElementById('status').textContent,more:document.getElementById('more').textContent}}"""
 async def main():
     async with async_playwright() as p:
         b=await p.chromium.launch(**({"executable_path":sys.argv[2]} if len(sys.argv)>2 else {})); U="http://localhost:8770/index.html"

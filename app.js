@@ -293,7 +293,7 @@ function suggestChannels(chs) {
 let cols = [], pending = [], loading = false, runId = 0, exhausted = {}, gifOnly = LS.get("gifOnly", false);
 const currentQueries = () => $("q").value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 function resetWall() {
-  const w = $("wall"); w.innerHTML = ""; seenNow.clear(); pending = [];
+  const w = $("wall"); w.querySelectorAll(".it").forEach(vidDrop); w.innerHTML = ""; seenNow.clear(); pending = [];
   const n = innerWidth < 500 ? 3 : Math.max(4, Math.floor(innerWidth / 200));   // 3 columns on a phone
   cols = Array.from({ length: n }, () => { const c = document.createElement("div"); c.className = "col"; w.appendChild(c); return c; });
 }
@@ -316,7 +316,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798110001";
+const BUILD = "1798113001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -325,17 +325,23 @@ const loaded = new Map();   // anim url -> { p: Promise<bool> (fully downloaded 
 function preload(u) { if (!loaded.has(u)) { const o = { done: false }, im = o.im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async"; loaded.set(u, o);
   o.p = new Promise(res => { im.onload = () => { GP.ok++; o.done = true; res(true); }; im.onerror = () => { if (loaded.get(u) === o) { GP.fail++; GP.err = "a GIF failed"; loaded.delete(u); } res(false); }; im.src = u; }); } return loaded.get(u).p; }
 function dropPreload(u) { const o = loaded.get(u); if (o && !o.done) { loaded.delete(u); o.im.src = ""; } }   // scrolled past before it arrived: free the line
+// Tumblr keeps a video copy of its GIFs at the same address ending in .mp4: about 5x lighter and it plays before it has fully arrived
+// (76 of 80 checked, 24 Dec 2026). When there is none, the GIF itself is used.
+const vidOf = d => { const id = arenaIdOf(d._orig || d._anim); return id && GIFV[id] ? "gifv/" + GIFV[id] : /media\.tumblr\.com\/.*\.gif$/i.test(d._anim || "") ? d._anim.replace(/\.gif$/i, ".mp4") : ""; };
+function vidDrop(d) { const v = d._vid; if (!v) return; d._vid = null; if (v.isConnected) { v.remove(); GP.vid = Math.max(0, GP.vid - 1); } v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); }
 function gifStart(d) {
-  const id = arenaIdOf(d._orig || d._anim);
-  if (id && GIFV[id]) {   // ready-made video
-    if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; v.src = "gifv/" + GIFV[id]; d._vid = v; }
-    if (!d._vid.isConnected) d.append(d._vid); d._vid.play().catch(() => {}); GP.vid++; return;
+  const vu = d._novid ? "" : vidOf(d);
+  if (vu) {
+    if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; d._gl = 1;
+      v.onloadeddata = () => { d._gl = 0; if (d.classList.contains("it") && !d._ar && v.videoHeight) { d._ar = v.videoWidth / v.videoHeight; d._im.style.aspectRatio = d._ar; } ORD.soon(); };
+      v.onerror = () => { d._novid = true; vidDrop(d); if (GP.on.has(d)) gifStart(d); }; v.src = vu; d._vid = v; }
+    if (!d._vid.isConnected) { d._im.after(d._vid); GP.vid++; } d._vid.play().catch(() => {}); return;
   }
   const want = d._anim, end = () => { d._gl = 0; ORD.soon(); }; d._gl = 1;
   if (d._still === BLANK) { if (d._im.src !== want) { d._im.addEventListener("load", end, { once: true }); d._im.src = want; } else d._gl = 0; GP.ok++; return; }
   preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) { d._sl = 0; d._im.src = want; } end(); });
 }
-function gifStop(d) { d._gl = 0; if (d._anim) dropPreload(d._anim); if (d._vid) { d._vid.pause(); d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } if (d._im.src !== d._still) d._im.src = d._still; }
+function gifStop(d) { d._gl = 0; if (d._anim) dropPreload(d._anim); if (d._vid) { if (d._vid.readyState < 2) vidDrop(d); else if (d._vid.isConnected) { d._vid.pause(); if (d._still !== BLANK) { d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } } } if (d._im.src !== d._still) d._im.src = d._still; }
 // Loading order (24 Dec 2026): what is ON SCREEN always starts at once; what is further away waits until the screen is done, nearest
 // first (what you are scrolling towards before what you left). Before this, everything within 3 screens started together and only the
 // 24 GIFs that arrived first could play, so the ones in front of you stayed black until you had scrolled past.
@@ -364,7 +370,7 @@ const gpUpdate = () => ORD.soon();
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 // an endless wall must not fill the phone's memory: pictures more than ~3 screens away are let go and come back when you scroll there
-const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) ORD.near.add(d); else { ORD.near.delete(d); d._sl = 0; if (!GP.on.has(d)) d._im.src = BLANK; } } ORD.soon(); }, { rootMargin: "300% 0px 300% 0px" });
+const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) ORD.near.add(d); else { ORD.near.delete(d); d._sl = 0; if (!GP.on.has(d)) vidDrop(d); if (!GP.on.has(d)) d._im.src = BLANK; } } ORD.soon(); }, { rootMargin: "300% 0px 300% 0px" });
 function card(it) {
   const d = document.createElement("div"); d.className = "it"; if (it.arenaId) d.dataset.arena = it.arenaId;
   const im = new Image(); im.decoding = "async"; im.referrerPolicy = "no-referrer"; d._ar = it.ar > .2 && it.ar < 6 ? it.ar : 0; im.style.aspectRatio = d._ar || 1;
@@ -372,7 +378,7 @@ function card(it) {
   im.onload = () => { if (im.src !== BLANK && d._sl) { d._sl = 0; ORD.soon(); } if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
   im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { ORD.near.delete(d); GP.vis.delete(d); GP.on.delete(d); ORD.soon(); gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
-  x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
+  x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); vidDrop(d); d.remove(); ORD.soon(); };
   const s = document.createElement("div"); s.className = "s"; const W = who(it), cl = creditLine(W); s.textContent = (cl.includes(it.src) ? "" : it.src + " · ") + cl;
   const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this"); m.onclick = e => { e.stopPropagation(); LIKE.start(it); };
   d.append(im, x, m, s);
