@@ -316,39 +316,61 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798099001";
+const BUILD = "1798110001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
   el.textContent = `b${BUILD.slice(-4)} · ${GP.on.size}/${GP.vis.size} on · ${GP.vid} video · ${GP.ok}✓ ${GP.fail}✗ · ${Object.keys(GIFV).length} ready${GP.err ? " · " + GP.err : ""}`; }, 1000);
-const loaded = new Map();   // anim url -> Promise<bool> (fully downloaded and decodable)
-function preload(u) { if (!loaded.has(u)) loaded.set(u, new Promise(res => { const im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async";
-  im.onload = () => { GP.ok++; res(true); }; im.onerror = () => { GP.fail++; GP.err = "a GIF failed"; loaded.delete(u); res(false); }; im.src = u; })); return loaded.get(u); }
+const loaded = new Map();   // anim url -> { p: Promise<bool> (fully downloaded and decodable), im, done }
+function preload(u) { if (!loaded.has(u)) { const o = { done: false }, im = o.im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async"; loaded.set(u, o);
+  o.p = new Promise(res => { im.onload = () => { GP.ok++; o.done = true; res(true); }; im.onerror = () => { if (loaded.get(u) === o) { GP.fail++; GP.err = "a GIF failed"; loaded.delete(u); } res(false); }; im.src = u; }); } return loaded.get(u).p; }
+function dropPreload(u) { const o = loaded.get(u); if (o && !o.done) { loaded.delete(u); o.im.src = ""; } }   // scrolled past before it arrived: free the line
 function gifStart(d) {
   const id = arenaIdOf(d._orig || d._anim);
   if (id && GIFV[id]) {   // ready-made video
     if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; v.src = "gifv/" + GIFV[id]; d._vid = v; }
     if (!d._vid.isConnected) d.append(d._vid); d._vid.play().catch(() => {}); GP.vid++; return;
   }
-  const want = d._anim; if (d._still === BLANK) { if (d._im.src !== want) d._im.src = want; GP.ok++; return; }
-  preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) d._im.src = want; });
+  const want = d._anim, end = () => { d._gl = 0; ORD.soon(); }; d._gl = 1;
+  if (d._still === BLANK) { if (d._im.src !== want) { d._im.addEventListener("load", end, { once: true }); d._im.src = want; } else d._gl = 0; GP.ok++; return; }
+  preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) { d._sl = 0; d._im.src = want; } end(); });
 }
-function gifStop(d) { if (d._vid) { d._vid.pause(); d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } if (d._im.src !== d._still) d._im.src = d._still; }
-function gpUpdate() {
-  for (const d of [...GP.vis]) if (!d.isConnected) GP.vis.delete(d);
-  for (const d of [...GP.on]) if (!GP.vis.has(d)) { gifStop(d); GP.on.delete(d); }
-  for (const d of GP.vis) { if (GP.on.size >= GP.max) break; if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); } }
-}
+function gifStop(d) { d._gl = 0; if (d._anim) dropPreload(d._anim); if (d._vid) { d._vid.pause(); d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } if (d._im.src !== d._still) d._im.src = d._still; }
+// Loading order (24 Dec 2026): what is ON SCREEN always starts at once; what is further away waits until the screen is done, nearest
+// first (what you are scrolling towards before what you left). Before this, everything within 3 screens started together and only the
+// 24 GIFs that arrived first could play, so the ones in front of you stayed black until you had scrolled past.
+const ORD = { t: 0, y: 0, dir: 1, near: new Set(),
+  soon() { if (!ORD.t) ORD.t = setTimeout(() => { ORD.t = 0; ORD.run(); }, 60); },
+  dist(d) { const r = d.getBoundingClientRect(); if (r.bottom > 0 && r.top < innerHeight) return 0; const below = r.top >= innerHeight, px = below ? r.top - innerHeight : -r.bottom; return 1 + px * ((below ? 1 : -1) === ORD.dir ? 1 : 3); },
+  run() {
+    const by = set => { const L = []; for (const d of set) d.isConnected ? L.push([ORD.dist(d), d]) : set.delete(d); return L.sort((a, b) => a[0] - b[0]); };
+    // still pictures
+    const N = by(ORD.near), need = d => d._still !== BLANK && d._im.src === BLANK; let busyOn = 0, far = N.filter(x => x[0] && x[1]._sl);
+    for (const [k, d] of N) if (!k) { if (need(d)) stillStart(d, true); if (d._sl) busyOn++; }
+    if (busyOn > 2) { for (const [, d] of far) { d._sl = 0; if (d._im.src === d._still) d._im.src = BLANK; } far = []; }   // the screen needs the line: drop what is off screen
+    else { let n = far.length; for (const [k, d] of N) { if (n >= 8) break; if (k && need(d)) { stillStart(d, false); n++; } } }
+    // GIFs
+    const V = by(GP.vis), on = V.filter(x => !x[0]), want = new Set(V.slice(0, Math.max(GP.max, on.length)).map(x => x[1]));
+    for (const d of [...GP.on]) if (!want.has(d)) { gifStop(d); GP.on.delete(d); }
+    for (const [, d] of on) if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); }
+    const waiting = on.filter(x => x[1]._gl).length; let ahead = 0;
+    for (const [k, d] of V) if (k && d._gl) { if (waiting) { gifStop(d); GP.on.delete(d); } else ahead++; }
+    if (!waiting) for (const [k, d] of V) { if (ahead >= 4 || GP.on.size >= GP.max) break; if (k && !GP.on.has(d)) { GP.on.add(d); gifStart(d); if (d._gl) ahead++; } }
+  } };
+function stillStart(d, now) { d._sl = 1; d._im.fetchPriority = now ? "high" : "low"; d._im.src = d._still; }
+addEventListener("scroll", () => { if (Math.abs(scrollY - ORD.y) > 4) ORD.dir = scrollY > ORD.y ? 1 : -1; ORD.y = scrollY; ORD.soon(); }, { passive: true });
+setInterval(() => ORD.soon(), 700);
+const gpUpdate = () => ORD.soon();
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 // an endless wall must not fill the phone's memory: pictures more than ~3 screens away are let go and come back when you scroll there
-const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) { if (d._im.src === BLANK && d._still !== BLANK) d._im.src = d._still; } else if (!GP.on.has(d)) d._im.src = BLANK; } }, { rootMargin: "300% 0px 300% 0px" });
+const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) ORD.near.add(d); else { ORD.near.delete(d); d._sl = 0; if (!GP.on.has(d)) d._im.src = BLANK; } } ORD.soon(); }, { rootMargin: "300% 0px 300% 0px" });
 function card(it) {
   const d = document.createElement("div"); d.className = "it"; if (it.arenaId) d.dataset.arena = it.arenaId;
   const im = new Image(); im.decoding = "async"; im.referrerPolicy = "no-referrer"; d._ar = it.ar > .2 && it.ar < 6 ? it.ar : 0; im.style.aspectRatio = d._ar || 1;
   d._still = it.anim && it.anim === it.thumb ? BLANK : it.thumb; d._im = im; im.src = BLANK; farIO.observe(d);
-  im.onload = () => { if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
-  im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
+  im.onload = () => { if (im.src !== BLANK && d._sl) { d._sl = 0; ORD.soon(); } if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
+  im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { ORD.near.delete(d); GP.vis.delete(d); GP.on.delete(d); ORD.soon(); gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
   x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
   const s = document.createElement("div"); s.className = "s"; const W = who(it), cl = creditLine(W); s.textContent = (cl.includes(it.src) ? "" : it.src + " · ") + cl;
