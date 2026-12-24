@@ -316,11 +316,11 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798120001";
+const BUILD = "1798131001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
-  el.textContent = `b${BUILD.slice(-4)} · ${GP.on.size}/${GP.vis.size} on · ${GP.vid} video · ${GP.ok}✓ ${GP.fail}✗ · ${Object.keys(GIFV).length} ready${GP.err ? " · " + GP.err : ""}`; }, 1000);
+  el.textContent = `b${BUILD.slice(-4)} · ${GP.on.size}/${GP.vis.size} on · ${GP.vid} video${VID.off ? " OFF (" + VID.why + ")" : ""} · ${GP.ok}✓ ${GP.fail}✗ · ${Object.keys(GIFV).length} ready${GP.err ? " · " + GP.err : ""}`; }, 1000);
 const loaded = new Map();   // anim url -> { p: Promise<bool> (fully downloaded and decodable), im, done }
 function preload(u) { if (!loaded.has(u)) { const o = { done: false }, im = o.im = new Image(); im.referrerPolicy = "no-referrer"; im.decoding = "async"; loaded.set(u, o);
   o.p = new Promise(res => { im.onload = () => { GP.ok++; o.done = true; res(true); }; im.onerror = () => { if (loaded.get(u) === o) { GP.fail++; GP.err = "a GIF failed"; loaded.delete(u); } res(false); }; im.src = u; }); } return loaded.get(u).p; }
@@ -328,17 +328,33 @@ function dropPreload(u) { const o = loaded.get(u); if (o && !o.done) { loaded.de
 // Tumblr keeps a video copy of its GIFs at the same address ending in .mp4: about 5x lighter and it plays before it has fully arrived
 // (76 of 80 checked, 24 Dec 2026). When there is none, the GIF itself is used.
 const vidOf = d => { const id = arenaIdOf(d._orig || d._anim); return id && GIFV[id] ? "gifv/" + GIFV[id] : /media\.tumblr\.com\/.*\.gif$/i.test(d._anim || "") ? d._anim.replace(/\.gif$/i, ".mp4") : ""; };
+// A picture ALWAYS comes first (24 Dec 2026: on the real phone the videos stayed black). Tumblr has no still for its GIFs, so the first
+// ~64 KB of the GIF is fetched, its first frame drawn, and that is the still. Movement comes after and may fail without a black tile.
+const FF = { url: new Map(), async get(u, signal) { if (FF.url.has(u)) return FF.url.get(u);
+  for (const n of [65535, 393215, 0]) { const r = await fetch(u, { headers: n ? { Range: "bytes=0-" + n } : {}, signal, referrerPolicy: "no-referrer" }); if (!r.ok) throw new Error("still " + r.status);
+    const b = new Blob([await r.arrayBuffer()], { type: r.headers.get("content-type") || "image/gif" }); let src = null, tmp = "";
+    try { src = await createImageBitmap(b); } catch (e) { try { tmp = URL.createObjectURL(b); const im = new Image(); im.src = tmp; await im.decode(); src = im; } catch (e2) {} }
+    const w = src && (src.naturalWidth || src.width), h = src && (src.naturalHeight || src.height);
+    if (w && h) { const c = document.createElement("canvas"), k = Math.min(1, 300 / w); c.width = Math.max(1, w * k | 0); c.height = Math.max(1, h * k | 0); c.getContext("2d").drawImage(src, 0, 0, c.width, c.height); if (src.close) src.close(); if (tmp) URL.revokeObjectURL(tmp);
+      const j = await new Promise(res => c.toBlob(res, "image/jpeg", .82)); if (j) { const o = URL.createObjectURL(j); FF.url.set(u, o); return o; } }
+    if (tmp) URL.revokeObjectURL(tmp); if (r.status === 200) break; }
+  throw new Error("no first frame"); } };
+// How many videos this phone manages: starts at 8; if videos won't play here they are switched off for a day and the GIFs themselves are used.
+const VID = { max: 8, good: 0, bad: 0, why: "", off: Date.now() - LS.get("vidOff", 0) < 864e5, live() { let n = 0; for (const d of GP.on) if (d._vid) n++; return n; },
+  fail(d, why) { VID.bad++; VID.why = why; d._novid = true; vidDrop(d); d._gl = 0; if (VID.bad >= 3 && VID.bad > VID.good) { VID.off = true; LS.set("vidOff", Date.now()); } GP.on.delete(d); ORD.soon(); } };
 function vidDrop(d) { const v = d._vid; if (!v) return; d._vid = null; if (v.isConnected) { v.remove(); GP.vid = Math.max(0, GP.vid - 1); } v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); }
+const useVid = d => !d._novid && !VID.off && !!vidOf(d);
 function gifStart(d) {
-  const vu = d._novid ? "" : vidOf(d);
-  if (vu) {
-    if (!d._vid) { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = "auto"; v.className = "gifcv"; d._gl = 1;
-      v.onloadeddata = () => { d._gl = 0; if (d.classList.contains("it") && !d._ar && v.videoHeight) { d._ar = v.videoWidth / v.videoHeight; d._im.style.aspectRatio = d._ar; } ORD.soon(); };
-      v.onerror = () => { d._novid = true; vidDrop(d); if (GP.on.has(d)) gifStart(d); }; v.src = vu; d._vid = v; }
-    if (!d._vid.isConnected) { d._im.after(d._vid); GP.vid++; } d._vid.play().catch(() => {}); return;
+  if (useVid(d) && (d._vid || VID.live() <= VID.max)) {
+    if (!d._vid) { const v = document.createElement("video"), t0 = Date.now(); v.muted = true; v.defaultMuted = true; v.loop = true; v.playsInline = true; v.preload = "auto"; v.className = "gifcv"; d._gl = 1;
+      v.onloadeddata = () => { d._gl = 0; ORD.soon(); }; v.onplaying = () => { if (!v._ok) { v._ok = 1; VID.good++; } };
+      v.onerror = () => { if (d._vid === v) VID.fail(d, "error " + (v.error || {}).code); }; v.src = vidOf(d); d._vid = v;
+      const look = () => { if (d._vid !== v || v._ok || !GP.on.has(d)) return; const s = Date.now() - t0;   // slow line: wait; arrived but not playing: this phone can't
+        if (v.readyState >= 1 && s > 3500) VID.fail(d, "arrived, not playing " + v.readyState); else if (s > 9000) VID.fail(d, "never arrived"); else setTimeout(look, 900); }; setTimeout(look, 1500); }
+    if (!d._vid.isConnected) { d._im.after(d._vid); GP.vid++; }
+    const v = d._vid; v.play().catch(e => { if (e.name === "NotAllowedError" && d._vid === v) VID.fail(d, "autoplay is blocked"); }); return;
   }
   const want = d._anim, end = () => { d._gl = 0; ORD.soon(); }; d._gl = 1;
-  if (d._still === BLANK) { if (d._im.src !== want) { d._im.addEventListener("load", end, { once: true }); d._im.src = want; } else d._gl = 0; GP.ok++; return; }
   preload(want).then(ok => { if (ok && GP.on.has(d) && d._im.src !== want) { d._sl = 0; d._im.src = want; } end(); });
 }
 function gifStop(d) { d._gl = 0; if (d._anim) dropPreload(d._anim); if (d._vid) { if (d._vid.readyState < 2) vidDrop(d); else if (d._vid.isConnected) { d._vid.pause(); if (d._still !== BLANK) { d._vid.remove(); GP.vid = Math.max(0, GP.vid - 1); } } } if (d._im.src !== d._still) d._im.src = d._still; }
@@ -352,30 +368,35 @@ const ORD = { t: 0, y: 0, dir: 1, near: new Set(),
   run() {
     const by = set => { const L = []; for (const d of set) d.isConnected ? L.push([ORD.dist(d), d]) : set.delete(d); return L.sort((a, b) => a[0] - b[0]); };
     // still pictures
-    const N = by(ORD.near), need = d => d._still !== BLANK && d._im.src === BLANK; let busyOn = 0, far = N.filter(x => x[0] && x[1]._sl);
+    const N = by(ORD.near), need = d => d._im.src === BLANK && !d._sl && (d._still !== BLANK || (d._ff && !(d._fail > 2))); let busyOn = 0, far = N.filter(x => x[0] && x[1]._sl);
     for (const [k, d] of N) if (!k) { if (need(d)) stillStart(d, true); if (d._sl) busyOn++; }
-    if (busyOn > 2) { for (const [, d] of far) { d._sl = 0; if (d._im.src === d._still) d._im.src = BLANK; } far = []; }   // the screen needs the line: drop what is off screen
+    if (busyOn > 2) { for (const [, d] of far) stillDrop(d); far = []; }   // the screen needs the line: drop what is off screen
     else { let n = far.length; for (const [k, d] of N) { if (n >= 8) break; if (k && need(d)) { stillStart(d, false); n++; } } }
     // GIFs
     const V = by(GP.vis), on = V.filter(x => !x[0]), want = new Set(V.slice(0, Math.max(GP.max, on.length)).map(x => x[1]));
     for (const d of [...GP.on]) if (!want.has(d)) { gifStop(d); GP.on.delete(d); }
-    for (const [, d] of on) if (!GP.on.has(d)) { GP.on.add(d); gifStart(d); }
+    if (busyOn > 1) return;                                                        // every picture on screen first, then movement
+    let heavy = 0; for (const d of GP.on) if (d._gl && !d._vid) heavy++;
+    for (const [, d] of on) if (!GP.on.has(d)) { const v = useVid(d) && VID.live() < VID.max; if (!v && heavy >= 3) continue; GP.on.add(d); gifStart(d); if (!v) heavy++; }
     const waiting = on.filter(x => x[1]._gl).length; let ahead = 0;
     for (const [k, d] of V) if (k && d._gl) { if (waiting) { gifStop(d); GP.on.delete(d); } else ahead++; }
-    if (!waiting) for (const [k, d] of V) { if (ahead >= 4 || GP.on.size >= GP.max) break; if (k && !GP.on.has(d)) { GP.on.add(d); gifStart(d); if (d._gl) ahead++; } }
+    if (!waiting && on.every(x => GP.on.has(x[1]))) for (const [k, d] of V) { if (ahead >= 2 || GP.on.size >= GP.max || VID.live() >= VID.max) break; if (k && !GP.on.has(d)) { GP.on.add(d); gifStart(d); if (d._gl) ahead++; } }
   } };
-function stillStart(d, now) { d._sl = 1; d._im.fetchPriority = now ? "high" : "low"; d._im.src = d._still; }
+function stillStart(d, now) { d._sl = 1; d._im.fetchPriority = now ? "high" : "low"; if (d._still !== BLANK) { d._im.src = d._still; return; }
+  const a = d._ac = new AbortController(), t = setTimeout(() => a.abort(), 12000);
+  FF.get(d._ff, a.signal).then(u => { d._still = u; if (d._ac === a && d._im.src === BLANK) d._im.src = u; }).catch(e => { if (d._ac !== a) return; d._sl = 0; d._fail = (d._fail || 0) + 1; d._why = String(e.message || e).slice(0, 60); ORD.soon(); }).finally(() => { clearTimeout(t); if (d._ac === a) d._ac = null; }); }
+function stillDrop(d) { d._sl = 0; if (d._ac) { const a = d._ac; d._ac = null; a.abort(); } if (d._im.src === d._still) d._im.src = BLANK; }
 addEventListener("scroll", () => { if (Math.abs(scrollY - ORD.y) > 4) ORD.dir = scrollY > ORD.y ? 1 : -1; ORD.y = scrollY; ORD.soon(); }, { passive: true });
 setInterval(() => ORD.soon(), 700);
 const gpUpdate = () => ORD.soon();
 const gifIO = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? GP.vis.add(e.target) : GP.vis.delete(e.target); gpUpdate(); }, { rootMargin: "100% 0px 100% 0px", threshold: 0.01 });
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 // an endless wall must not fill the phone's memory: pictures more than ~3 screens away are let go and come back when you scroll there
-const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) ORD.near.add(d); else { ORD.near.delete(d); d._sl = 0; if (!GP.on.has(d)) vidDrop(d); if (!GP.on.has(d)) d._im.src = BLANK; } } ORD.soon(); }, { rootMargin: "300% 0px 300% 0px" });
+const farIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target; if (e.isIntersecting) ORD.near.add(d); else { ORD.near.delete(d); stillDrop(d); if (!GP.on.has(d)) vidDrop(d); if (!GP.on.has(d)) d._im.src = BLANK; } } ORD.soon(); }, { rootMargin: "300% 0px 300% 0px" });
 function card(it) {
   const d = document.createElement("div"); d.className = "it"; if (it.arenaId) d.dataset.arena = it.arenaId;
   const im = new Image(); im.decoding = "async"; im.referrerPolicy = "no-referrer"; d._ar = it.ar > .2 && it.ar < 6 ? it.ar : 0; im.style.aspectRatio = d._ar || 1;
-  d._still = it.anim && it.anim === it.thumb ? BLANK : it.thumb; d._im = im; im.src = BLANK; farIO.observe(d);
+  d._still = it.anim && it.anim === it.thumb ? BLANK : it.thumb; if (d._still === BLANK) d._ff = it.anim; d._im = im; im.src = BLANK; farIO.observe(d);
   im.onload = () => { if (im.src !== BLANK && d._sl) { d._sl = 0; ORD.soon(); } if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
   im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { ORD.near.delete(d); GP.vis.delete(d); GP.on.delete(d); ORD.soon(); gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
@@ -727,8 +748,8 @@ function libInfo() {
 }
 // tiles are built as you scroll; a picture starts when its tile is on screen or within a screen and a half, and lets go if you fly past it
 const libIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target, im = d._im;
-  if (e.isIntersecting) { if (im.src === BLANK && d._still !== BLANK) { const r = d.getBoundingClientRect(); im.fetchPriority = r.top < innerHeight && r.bottom > 0 ? "high" : "low"; im.src = d._still; } }
-  else { if (!im.complete) im.src = BLANK; if (d._vid && !GP.on.has(d)) vidDrop(d); } } }, { root: $("lgrid"), rootMargin: "150% 0px" });
+  if (e.isIntersecting) { if (im.src === BLANK && d._still === BLANK && d._ff && !d._sl) stillStart(d, true); else if (im.src === BLANK && d._still !== BLANK) { const r = d.getBoundingClientRect(); im.fetchPriority = r.top < innerHeight && r.bottom > 0 ? "high" : "low"; im.src = d._still; } }
+  else { if (d._ac) stillDrop(d); if (!im.complete) im.src = BLANK; if (d._vid && !GP.on.has(d)) vidDrop(d); } } }, { root: $("lgrid"), rootMargin: "150% 0px" });
 const libMore = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) libBuild(); }, { root: $("lgrid"), rootMargin: "300% 0px" });
 function renderLib() {
   const q = $("lq").value.trim(); if (q) LB.lib.forEach(libText); const all = q ? LB.lib.filter(e => matches(q, e)) : LB.lib, noName = all.filter(e => !e.artist).length;
@@ -744,8 +765,8 @@ function libBuild() {
     if (n >= 0) { d.classList.add("on"); d.dataset.n = n + 1; } const gif = isGif(e) || /\.gif$/i.test(e.thumb || ""); if (gif) d.classList.add("gif");
     const im = d._im = new Image(), tg = gif && /media\.tumblr\.com/.test(e.img); im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = BLANK;
     d._still = tg ? BLANK : stillOf(e);
-    if (tg) { const st = stillOf(e); d._anim = st !== e.img ? st : /\.gif$/i.test(e.thumb || "") ? e.thumb : e.img; d._orig = e.img; }   // Tumblr GIF: its light video copy, playing
-    im.onerror = () => { if (im.src !== e.img && !tg) d._still = im.src = e.img; else { GP.vis.delete(d); GP.on.delete(d); d.remove(); } }; d.append(im);
+    if (tg) { const st = stillOf(e); d._anim = st !== e.img ? st : /\.gif$/i.test(e.thumb || "") ? e.thumb : e.img; d._orig = e.img; d._ff = d._anim; }   // Tumblr GIF: first frame, then its light video copy
+    im.onload = () => { if (im.src !== BLANK) d._sl = 0; }; im.onerror = () => { if (im.src !== e.img && !tg) d._still = im.src = e.img; else { GP.vis.delete(d); GP.on.delete(d); d.remove(); } }; d.append(im);
     const c = document.createElement("i"); c.className = e.artist ? "c" : "c no"; c.textContent = e.artist || "? " + e.posted; d.append(c);
     d.onclick = () => { if (LB.sel.indexOf(r) < 0) toast(creditLine(e)); const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
     const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this");
@@ -767,3 +788,13 @@ let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setT
 
 // ---------- start: straight into the feed you used last (never an empty page) ----------
 setMode(LS.get("mode", "foryou") === "surprise" ? "surprise" : "foryou");
+
+// ---------- how it really runs on this phone: one small file in your private repo (phone-picks/diag.json), so black tiles can be diagnosed ----------
+const DIAG = { sent: 0, tick: 0, blank: new Map(), async send(why, L) { DIAG.sent = Date.now(); LS.set("diagB", BUILD);
+  const c = navigator.connection || {}, body = { why, t: new Date().toISOString(), build: BUILD, ua: navigator.userAgent, saveData: !!c.saveData, net: c.effectiveType, mbps: c.downlink, memory: navigator.deviceMemory, tiles: document.querySelectorAll(".it").length, playing: GP.on.size, video: { live: VID.live(), good: VID.good, bad: VID.bad, off: VID.off, why: VID.why }, gifs: { ok: GP.ok, fail: GP.fail }, black: L };
+  try { const p = "contents/phone-picks/diag.json", r = await gh(p), sha = r.ok ? (await r.json()).sha : undefined; await gh(p, { method: "PUT", body: JSON.stringify({ message: "phone report", content: btoa(unescape(encodeURIComponent(JSON.stringify(body, null, 1)))), ...(sha ? { sha } : {}) }) }); } catch (e) {} },
+  look() { if (document.hidden || !LS.get("tok", "") || $("libv").classList.contains("on")) { DIAG.blank.clear(); return; } DIAG.tick++; const now = Date.now(), L = [];
+    for (const d of ORD.near) if (!ORD.dist(d) && d._im.src === BLANK && !(d._vid && d._vid._ok)) { if (!DIAG.blank.has(d)) DIAG.blank.set(d, now); else if (now - DIAG.blank.get(d) > 6000) L.push({ gif: d._anim || "", loading: d._sl || 0, tries: d._fail || 0, why: d._why || "", video: d._vid ? [d._vid.readyState, d._vid.networkState, d._vid.paused] : null }); }
+    for (const d of DIAG.blank.keys()) if (!d.isConnected || d._im.src !== BLANK) DIAG.blank.delete(d);
+    if (L.length > 2 && now - DIAG.sent > 9e5) DIAG.send("black tiles", L.slice(0, 12)); else if (DIAG.tick === 15 && LS.get("diagB", "") !== BUILD) DIAG.send("first run of this version", L.slice(0, 12)); } };
+setInterval(() => DIAG.look(), 2000);

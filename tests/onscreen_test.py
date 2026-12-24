@@ -15,10 +15,14 @@ async def seen(g):   # look at the actual pixels: a tile that is one flat dark c
         if x and ImageStat.Stat(x).stddev[0]<1.6 and abs(ImageStat.Stat(x).mean[0]-20)<4: blank.append((u,c,w))
     return len(B),blank
 async def main():
+    HARD={"":"","no autoplay":"HTMLMediaElement.prototype.play=function(){return Promise.reject(new DOMException('x','NotAllowedError'))};Object.defineProperty(HTMLMediaElement.prototype,'autoplay',{set(){},get(){return false}});Object.defineProperty(HTMLMediaElement.prototype,'preload',{set(){this.setAttribute('preload','none')}});","video never comes":"HANG"}
     async with async_playwright() as p:
         b=await p.chromium.launch(executable_path=sys.argv[1]) if len(sys.argv)>1 else await p.chromium.launch()
-        for name,init in(("for you",""),("GIFs only","localStorage.setItem('gifOnly','true')")):
-            c=await b.new_context(viewport={"width":384,"height":832},device_scale_factor=2,is_mobile=True,has_touch=True,service_workers="block",ignore_https_errors=True); g=await c.new_page(); errs=[]; g.on("pageerror",lambda e:errs.append(str(e)[:200])); await g.add_init_script("localStorage.setItem('mode','\"foryou\"');"+init)
+        for name,init in(("for you",""),("GIFs only","localStorage.setItem('gifOnly','true')"))+tuple((k,"localStorage.setItem('gifOnly','true');"+v) for k,v in HARD.items() if k):
+            c=await b.new_context(viewport={"width":384,"height":832},device_scale_factor=2,is_mobile=True,has_touch=True,service_workers="block",ignore_https_errors=True); g=await c.new_page(); errs=[]; g.on("pageerror",lambda e:errs.append(str(e)[:200])); await g.add_init_script("localStorage.setItem('mode','\"foryou\"');"+init.replace("HANG",""))
+            if "HANG" in init:
+                async def hang(r): await asyncio.sleep(600)
+                await c.route("**/*.mp4",hang)
             s=await c.new_cdp_session(g); await s.send("Network.enable"); await s.send("Network.emulateNetworkConditions",{"offline":False,"latency":60,"downloadThroughput":20e6/8,"uploadThroughput":5e6/8})
             await g.goto("http://localhost:8770/index.html"); await g.wait_for_timeout(9000); T={k:[0,0,0,0] for k in(500,1500,3000,6000)}; P={k:[0,0] for k in T}; BL=[]
             for stop in range(8):
