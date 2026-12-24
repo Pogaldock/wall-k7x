@@ -33,7 +33,7 @@ def J(u):
     except Exception: return {}
 def pickw(d,k):   # sources that fitted before come up more, untested ones still get a chance
     ks=list(d); w=np.array([((d[x][1]+2)/(d[x][0]+5))**2 for x in ks]); k=min(k,len(ks)); return list(np.random.choice(ks,k,replace=False,p=w/w.sum())) if k else []
-def item(src,img,thumb,page,credit="",title="",tags=(),sub="",gif=False): return {"src":src,"img":img,"thumb":thumb,"page":page,"credit":(credit or "")[:80],"title":(title or "")[:120],"tags":[str(t)[:40] for t in list(tags)[:12]],"sub":sub,"gif":gif}
+def item(src,img,thumb,page,credit="",title="",tags=(),sub="",gif=False,by="",lic="",cap=""): return {**{k:v for k,v in(("by",(by or "")[:140]),("lic",lic),("cap",re.sub(r"\s+"," ",html.unescape(re.sub(r"<[^>]+>"," ",cap or ""))).strip()[:400])) if v},"src":src,"img":img,"thumb":thumb,"page":page,"credit":(credit or "")[:80],"title":(title or "")[:120],"tags":[str(t)[:40] for t in list(tags)[:12]],"sub":sub,"gif":gif}
 # ---- Tumblr: random places in each blog's whole archive
 ROOT=collections.Counter()
 def tumblr(b,pages=2,num=40):
@@ -55,7 +55,7 @@ def tumblr(b,pages=2,num=40):
                     if not s: continue
                     v=sorted([(int(w),u) for u,w in re.findall(r'(https?://\S+)\s+(\d+)w',html.unescape(ss[1]))]) if ss else []
                     big=v[-1][1] if v else s[1]; sm=next((u for w,u in v if w>=400),s[1]); L.append((big,sm,".gif" in big))
-            for big,sm,gif in L: x=item("Tumblr",big,sm,url,c+".tumblr.com",p.get("slug","").replace("-"," "),p.get("tags") or [],b,gif); x["root"]=root; out.append(x)
+            for big,sm,gif in L: x=item("Tumblr",big,sm,url,c+".tumblr.com",p.get("slug","").replace("-"," "),p.get("tags") or [],b,gif,cap=p.get("photo-caption") or p.get("regular-body")); x["root"]=root; out.append(x)
         time.sleep(.4)
     return out
 # ---- Flickr: newest uploads and favourites of the photographers already picked from
@@ -66,21 +66,22 @@ def flickr(n):
             m=i["media"]["m"]; a=re.search(r'\("(.*)"\)',i.get("author","")); out.append(item("Flickr",m.replace("_m.","_b."),m.replace("_m.","_n."),i["link"],a[1] if a else "",i.get("title"),(i.get("tags") or "").split(),n))
         time.sleep(.3)
     return out
+CC=lambda l:"" if not l else "Public domain" if "pdm" in l else "CC0" if "cc0" in l else "CC "+l.replace("cc-","").upper()
 def wellcome(q):
-    b=f"https://api.wellcomecollection.org/catalogue/v2/images?query={U.quote(q)}&pageSize=40"; n=J(b).get("totalPages",1); out=[]
+    b=f"https://api.wellcomecollection.org/catalogue/v2/images?query={U.quote(q)}&pageSize=40&include=source.contributors"; n=J(b).get("totalPages",1); out=[]
     for x in J(b+f"&page={random.randint(1,min(n,20))}").get("results",[]):
         t=x["thumbnail"]["url"].replace("/info.json",""); s=x.get("source") or {}
-        out.append(item("Wellcome",t+"/full/max/0/default.jpg",t+"/full/400,/0/default.jpg",f"https://wellcomecollection.org/works/{s.get('id','')}/images?id={x['id']}","Wellcome Collection",s.get("title"),[q],q))
+        out.append(item("Wellcome",t+"/full/max/0/default.jpg",t+"/full/400,/0/default.jpg",f"https://wellcomecollection.org/works/{s.get('id','')}/images?id={x['id']}","Wellcome Collection",s.get("title"),[q],q,by="; ".join(c["agent"]["label"] for c in (s.get("contributors") or [])[:3]),lic=CC((x["thumbnail"].get("license") or {}).get("id",""))))
     return out
 def archive(q):
     b="https://archive.org/advancedsearch.php?q="+U.quote(f'mediatype:image AND ({q}) AND NOT collection:(arkivkopia OR no-preview OR stream_only)')+"&fl[]=identifier&fl[]=title&fl[]=creator&rows=12&output=json&sort[]=downloads+desc"
     n=J(b).get("response",{}).get("numFound",0); out=[]
     for d in J(b+f"&page={random.randint(1,max(1,min(12,n//12)))}").get("response",{}).get("docs",[])[:9]:
-        F=J("https://archive.org/metadata/"+d["identifier"]).get("files",[]); by={f["name"]:f for f in F}
+        I=J("https://archive.org/metadata/"+d["identifier"]); m=I.get("metadata",{}); T=lambda k:"; ".join(m[k]) if isinstance(m.get(k),list) else str(m.get(k) or ""); F=I.get("files",[]); by={f["name"]:f for f in F}
         L=[f for f in F if re.search(r"\.(jpe?g|png|gif)$",f["name"],re.I) and not re.search(r"(_thumb|__ia_thumb|_itemimage)",f["name"]) and 15_000<int(f.get("size") or 0)<15_000_000]
         for f in random.sample(L,min(5,len(L))):
             e=lambda s:f"https://archive.org/download/{d['identifier']}/"+U.quote(s); th=re.sub(r"\.\w+$","_thumb.jpg",f["name"]); small=int(f["size"])<450_000
-            c=d.get("creator"); out.append(item("Internet Archive",e(f["name"]),e(f["name"] if small or th not in by else th),"https://archive.org/details/"+d["identifier"],c if isinstance(c,str) else "",str(d.get("title")),[q],q,f["name"].lower().endswith(".gif")))
+            out.append(item("Internet Archive",e(f["name"]),e(f["name"] if small or th not in by else th),"https://archive.org/details/"+d["identifier"],T("creator"),str(d.get("title")),[q],q,f["name"].lower().endswith(".gif"),lic=T("licenseurl"),cap=T("description")))
         time.sleep(.2)
     return out
 def run(f,L,w,limit=240):   # each source gets a time limit, so one slow site can never hold up the feed

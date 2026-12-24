@@ -77,6 +77,8 @@ header.folded #active,header.folded #chips{display:none}
 #lgrid div{position:relative;height:100%;background:#111;overflow:hidden;-webkit-user-select:none;user-select:none}#lgrid img{width:100%;height:100%;object-fit:cover;display:block}
 #lgrid div.gif::before{content:"GIF";position:absolute;left:3px;bottom:3px;font:700 8px system-ui;color:#fff;background:#0008;padding:1px 3px;z-index:1}
 #lgrid div.on{outline:3px solid #0f0;outline-offset:-3px}#lgrid div.on::after{content:attr(data-n);position:absolute;top:2px;right:4px;color:#000;background:#0f0;font:800 12px system-ui;padding:1px 5px}
+#lun{align-self:flex-start;flex:none;margin:0 8px 6px;padding:6px 10px;background:#111;color:#fc0;border:1px solid #333;font:600 12px system-ui}
+#lgrid .c{position:absolute;left:0;right:38px;bottom:0;padding:2px 4px;font:600 9px/1.25 system-ui;color:#fff;background:#000a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#lgrid .c.no{color:#fc0}#lgrid div.gif .c{bottom:16px}
 #lgrid .m{position:absolute;right:0;bottom:0;width:40px;height:40px;border:0;background:none;color:#0f0;font:700 22px system-ui;padding:0;text-shadow:0 0 3px #000,0 0 6px #000}
 #lbar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;align-items:center;padding:8px 10px max(8px,env(safe-area-inset-bottom));background:#000d;border-top:1px solid #222;z-index:9}
 #lbar span{flex:1;color:#ccc;font-size:13px}
@@ -119,9 +121,10 @@ header.folded #active,header.folded #chips{display:none}
 <div id="libv">
   <div class="rtop"><b>library</b><input id="lq" placeholder="search your library" autocapitalize="off"><button id="lclose">×</button></div>
   <div id="linfo" style="color:#aaa;font-size:11px;padding:0 8px 4px;flex:none"></div>
+  <button id="lun"></button>
   <div id="lgrid"></div>
   <div id="lbar"><span id="lcount">tap images to pick them</span><button id="lclear">clear</button><button class="go" id="lcopy">copy refs</button></div>
 </div>
 <div id="toast"></div>
-<script src="app.js?v=1798089003"></script>
+<script src="app.js?v=1798095001"></script>
 </body></html>

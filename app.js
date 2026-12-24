@@ -62,7 +62,7 @@ function arenaItem(b, board, title) {
   const gif = /gif/i.test(im.content_type || "") || /\.gif(\?|$)/i.test(full), big = (im.file_size || 0) > 4e6;
   return { thumb: gif ? arenaStill(full) : (im.small && im.small.src) || (im.display && im.display.url) || full, anim: gif && gifOnly ? (big ? arenaSmallGif(full) : full.split("?")[0]) : "", gif, img: full,
     ar: im.width && im.height ? im.width / im.height : 0, page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
-    arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), tags: title ? [title] : [], board };
+    arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), cap: [b.source && b.source.title, b.title, txt(b.description)].filter((x, i, a) => x && a.indexOf(x) === i).join(" | ").slice(0, 400), tags: title ? [title] : [], board };
 }
 async function arenaBoard(slug, title, anywhere) {   // 100 images per request, handed out 20 at a time
   const B = AR.buf[slug] = AR.buf[slug] || { items: [], page: 0, end: false };
@@ -126,6 +126,22 @@ const TW = { w: null, keys: it => [it.sub && "s|" + it.src + "|" + it.sub, it.bo
   rate(it, d) { const w = this.load(); for (const k of this.keys(it)) w[k] = Math.max(-4, Math.min(8, (w[k] || 0) + d * (k[0] === "g" ? .4 : 1))); LS.set("tasteW", w); },
   of(it) { const w = this.load(); return Math.exp(.22 * this.keys(it).reduce((a, k) => a + (w[k] || 0), 0)); } };
 
+// ---------- who made it ----------
+// artist only when the source itself says so. A blog, board or site is where it was FOUND, never the artist (except blogs run by the artist).
+const OWNBLOG = {"annafridacharlotte": "Frida Johansson", "hagiharatakuya": "Hagihara Takuya", "mrdiv": "mrdiv", "artoftheglitch": "Art of the Glitch", "dailydrawbot": "Daily DrawBot (mostly Just van Rossum)", "bigblueboo": "Charlie Deck (bigblueboo)", "adampizurny": "adampizurny", "conkerart": "ConkerArt", "echophon": "Yancy Way (echophon)", "stuz0r": "stuz0r", "dvdp": "davidope", "chrispiascik": "Chris Piascik", "muntasirmohamed": "Muntasir Mohamed", "mltdesigns": "mlt_", "philomena-famulok": "Philomena Famulok", "pi-slices": "Pi-Slices", "hatoyamoshimi": "Tom Mimo"};
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
+const ccName = (l, v) => !l ? "" : /pdm|public/i.test(l) ? "Public domain" : /cc0/i.test(l) ? "CC0" : ("CC " + l.replace(/^cc[- ]/i, "").toUpperCase() + (v ? " " + v : ""));
+function who(it) {
+  const c = String(it.credit || ""), cap = String(it.cap || "").replace(/\s+/g, " ").trim().slice(0, 400); let artist = it.by || "", license = it.lic || "", posted = "";
+  if (it.src === "Flickr") { const [a, ...l] = c.split(" · "); posted = "Flickr"; artist = artist || a.trim(); license = license || l.join(" · "); }
+  else if (it.src === "Tumblr") { posted = c; const o = OWNBLOG[c.replace(".tumblr.com", "")]; if (o && !/\b(via|by|source|inspired)\b/i.test(cap)) artist = o; }
+  else if (it.src === "Wellcome") posted = "Wellcome Collection";
+  else if (it.src === "Internet Archive") { posted = "Internet Archive"; artist = artist || c; }
+  else posted = hostOf(it.page) || it.src;
+  return { artist, license, posted, caption: cap };
+}
+const creditLine = w => [w.artist || (w.posted ? "found on " + w.posted : ""), w.license].filter(Boolean).join(" · ");
+
 // ---------- sources ----------
 // Each fetch(what, page, opt) gives a list of images. opt.anywhere = jump to a random place.
 const S = {
@@ -136,26 +152,26 @@ const S = {
   flickr: { label: "Flickr", async fetch(q, p, o) {
     const j = await ov(`https://api.openverse.org/v1/images/?source=flickr&page=${o && o.anywhere ? 1 + rnd(4) : p}&` + (q[0] === "@" ? "creator=" + encodeURIComponent(q.slice(1)) : "q=" + encodeURIComponent(q)));
     const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
-    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: (x.creator || "") + (x.license ? " · CC " + x.license.toUpperCase() : ""), sub: x.creator || "",
+    return (j.results || []).map(x => ({ thumb: small(x.url) || x.thumbnail || x.url, img: x.url, page: x.foreign_landing_url, src: "Flickr", credit: [x.creator, ccName(x.license, x.license_version)].filter(Boolean).join(" · "), by: x.creator || "", lic: ccName(x.license, x.license_version), sub: x.creator || "",
       ar: x.width && x.height ? x.width / x.height : 0, ov: x.id, title: x.title || "", tags: (x.tags || []).map(t => t.name).filter(Boolean) })); } },
   // Tumblr: a random place in a blog's whole archive (or its posts with a tag)
   tumblr: { label: "Tumblr", total: {}, async fetch(blog, p, o = {}) {
     const n = 24, t = this.total[blog], st = o.tag ? (p - 1) * n : rnd(Math.max(1, (t || 300) - n));
     const r = await jget(`https://${blog}.tumblr.com/api/read/json?num=${n}&type=photo&start=${st}` + (o.tag ? "&tagged=" + encodeURIComponent(o.tag) : "")); if (!r.ok) throw new Error("Tumblr " + r.status);
     const s = await r.text(), j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); if (!o.tag) this.total[blog] = +j["posts-total"] || 1;
-    const out = []; for (const q of j.posts || []) { const root = q["reblogged-root-name"] || q["reblogged-from-name"] || blog, page = q["url-with-slug"] || q.url, base = { page, src: "Tumblr", credit: root + ".tumblr.com", sub: blog, root, title: (q.slug || "").replace(/-/g, " "), tags: q.tags || [] };
+    const out = []; for (const q of j.posts || []) { const root = q["reblogged-root-name"] || q["reblogged-from-name"] || blog, page = q["url-with-slug"] || q.url, base = { page, src: "Tumblr", credit: root + ".tumblr.com", sub: blog, root, title: (q.slug || "").replace(/-/g, " "), tags: q.tags || [], cap: new DOMParser().parseFromString(q["photo-caption"] || q["regular-body"] || "", "text/html").body.textContent.trim().slice(0, 400) };
       const ph = (q.photos && q.photos.length ? q.photos : [q]).slice(0, 4).filter(x => x["photo-url-1280"]);
       for (const x of ph) { const img = x["photo-url-1280"], gif = /\.gif/i.test(img), th = (gif ? x["photo-url-250"] : x["photo-url-400"]) || x["photo-url-500"] || img; out.push({ ...base, img, thumb: th, gif, anim: gif ? th : "", ar: +(x.width || q.width) / +(x.height || q.height) || 0 }); }
       if (!ph.length) for (const m of [...new DOMParser().parseFromString(q["regular-body"] || "", "text/html").querySelectorAll("img")].slice(0, 4)) {
         const v = (m.getAttribute("srcset") || "").split(/,\s+/).map(e => e.trim().split(/\s+/)).map(([u, w]) => [parseInt(w) || 0, u]).filter(e => e[1]).sort((a, b) => a[0] - b[0]), img = v.length ? v[v.length - 1][1] : m.getAttribute("src"); if (!img) continue;
         const gif = /\.gif/i.test(img), th = (v.find(e => e[0] >= (gif ? 240 : 400)) || [0, m.getAttribute("src")])[1]; out.push({ ...base, img, thumb: th, gif, anim: gif ? th : "", ar: 0 }); } }
     return out; } },
-  wellcome: { label: "Wellcome", pages: {}, item(x, q) { const t = x.thumbnail.url.replace("/info.json", ""), s = x.source || {}; return { thumb: t + "/full/400,/0/default.jpg", img: t + "/full/max/0/default.jpg", page: `https://wellcomecollection.org/works/${s.id || ""}/images?id=${x.id}`, src: "Wellcome", credit: "Wellcome Collection", sub: q, ar: x.aspectRatio || 0, title: s.title || "", tags: q ? [q] : [] }; },
-    async fetch(q, p, o) { const pg = o && o.anywhere ? 1 + rnd(Math.min(60, this.pages[q] || 3)) : p; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images?query=${encodeURIComponent(q)}&pageSize=20&page=${pg}`)).json(); this.pages[q] = j.totalPages || 1; return (j.results || []).map(x => this.item(x, q)); } },
+  wellcome: { label: "Wellcome", pages: {}, item(x, q) { const t = x.thumbnail.url.replace("/info.json", ""), s = x.source || {}; return { thumb: t + "/full/400,/0/default.jpg", img: t + "/full/max/0/default.jpg", page: `https://wellcomecollection.org/works/${s.id || ""}/images?id=${x.id}`, src: "Wellcome", credit: "Wellcome Collection", by: (s.contributors || []).slice(0, 3).map(c => c.agent && c.agent.label).filter(Boolean).join("; "), lic: ccName((x.thumbnail.license || {}).id), sub: q, ar: x.aspectRatio || 0, title: s.title || "", tags: q ? [q] : [] }; },
+    async fetch(q, p, o) { const pg = o && o.anywhere ? 1 + rnd(Math.min(60, this.pages[q] || 3)) : p; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images?query=${encodeURIComponent(q)}&pageSize=20&include=source.contributors&page=${pg}`)).json(); this.pages[q] = j.totalPages || 1; return (j.results || []).map(x => this.item(x, q)); } },
   archive: { label: "Internet Archive", n: {}, async files(id, title, credit, q, max) {
-      const F = (await (await jget("https://archive.org/metadata/" + id)).json()).files || [], has = new Set(F.map(f => f.name)), e = n => `https://archive.org/download/${id}/` + n.split("/").map(encodeURIComponent).join("/");
+      const J = await (await jget("https://archive.org/metadata/" + id)).json(), M = J.metadata || {}, F = J.files || [], mk = [].concat(M.creator || credit || []).join("; ").slice(0, 140), ds = new DOMParser().parseFromString([].concat(M.description || []).join(" "), "text/html").body.textContent.trim().slice(0, 300), has = new Set(F.map(f => f.name)), e = n => `https://archive.org/download/${id}/` + n.split("/").map(encodeURIComponent).join("/");
       return shuffle(F.filter(f => /\.(jpe?g|png|gif)$/i.test(f.name) && !/(_thumb|__ia_thumb|_itemimage)/.test(f.name) && f.size > 15000 && f.size < 15e6)).slice(0, max).map(f => { const th = f.name.replace(/\.\w+$/, "_thumb.jpg"), gif = /\.gif$/i.test(f.name);
-        return { img: e(f.name), thumb: e(f.size < 450000 || !has.has(th) ? f.name : th), page: "https://archive.org/details/" + id, src: "Internet Archive", credit: credit || "", sub: q, item: id, gif, ar: +f.width / +f.height || 0, title: title || "", tags: q ? [q] : [] }; }); },
+        return { img: e(f.name), thumb: e(f.size < 450000 || !has.has(th) ? f.name : th), page: "https://archive.org/details/" + id, src: "Internet Archive", credit: mk, lic: M.licenseurl || "", cap: ds, sub: q, item: id, gif, ar: +f.width / +f.height || 0, title: title || "", tags: q ? [q] : [] }; }); },
     async fetch(q, p, o) { const pg = o && o.anywhere ? 1 + rnd(Math.max(1, Math.min(40, Math.floor((this.n[q] || 60) / 6)))) : p;
       const j = await (await jget(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(`mediatype:image AND (${q}) AND NOT collection:(arkivkopia OR no-preview OR stream_only)`)}&fl[]=identifier&fl[]=title&fl[]=creator&rows=6&output=json&sort[]=downloads+desc&page=${pg}`)).json(); this.n[q] = j.response.numFound;
       return (await Promise.all((j.response.docs || []).map(d => this.files(d.identifier, String(d.title || ""), typeof d.creator === "string" ? d.creator : "", q, 4).catch(() => [])))).flat(); } },
@@ -195,7 +211,7 @@ const LIKE = { it: null, q: [], n: 0, done: new Set(),
   // from the library: its closest feed images (worked out overnight) + live ones from wherever it came from
   async fromLib(e) {
     const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
-    const it = { ...e, tags: e.tags || [], sim: [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, sub: e.src === "Flickr" ? String(e.credit || "").split(" · ")[0].trim() : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
+    const it = { ...e, tags: e.tags || [], sim: [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, sub: e.src === "Flickr" ? e.artist || (/^found on/.test(e.credit || "") ? "" : String(e.credit || "").split(" · ")[0].trim()) : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
     if (e.src === "Flickr" && it.sub) it.ov = it.ov || "lib"; it.blog = blog;
     try { this.lib = this.lib || await fetch("feed/lib-sim.json", { cache: "no-cache" }).then(r => r.json());
       const h = [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(e.img.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12); it.sim = this.lib[h] || []; } catch (x) {}
@@ -300,7 +316,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798089003";
+const BUILD = "1798095001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -335,7 +351,7 @@ function card(it) {
   im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
   x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); d.remove(); };
-  const s = document.createElement("div"); s.className = "s"; s.textContent = it.src + (it.credit ? " · " + it.credit : "");
+  const s = document.createElement("div"); s.className = "s"; const W = who(it), cl = creditLine(W); s.textContent = (cl.includes(it.src) ? "" : it.src + " · ") + cl;
   const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this"); m.onclick = e => { e.stopPropagation(); LIKE.start(it); };
   d.append(im, x, m, s);
   if (it.anim) { d._anim = it.anim; d._orig = it.img; gifIO.observe(d); }
@@ -346,7 +362,7 @@ function card(it) {
       else toast("already in the library");
       return;
     }
-    const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: it.credit, title: it.title || "", desc: it.desc || "",
+    const rec = { img: it.img, thumb: it.thumb, ov: it.ov || "", page: it.page, src: it.src, credit: cl, ...W, title: it.title || "", desc: it.desc || "",
       tags: [...(it.tags || [])], q: currentQueries().join(", "), t: new Date().toISOString() };
     learnKept(it.tags || []); TW.rate(it, 1);
     if (it.arenaId) boardsFor(it.arenaId).then(bs => { rec.tags = [...new Set([...rec.tags, ...bs])]; save(); learnKept(bs); });
@@ -638,27 +654,31 @@ async function openLib() {
     $("linfo").textContent = "loading your library…";
     try {
       LB.lib = (await ghRaw("phone-picks/library.jsonl")).split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
-      const have = new Set(LB.lib.map(e => key(e.img)));
+      const have = new Set(LB.lib.map(e => key(e.img))), CR = ghRaw("phone-picks/credits.json").then(JSON.parse).catch(() => ({}));
       try { const W = await waitingPicks(); for (const e of W) if (!have.has(key(e.img))) { have.add(key(e.img)); LB.lib.push(e); LB.waiting = (LB.waiting || 0) + 1; } } catch (e) {}
       const seen = new Set(); LB.lib = LB.lib.filter(e => { const k = e.folder + "/" + e.file; if (seen.has(k)) return false; seen.add(k); return true; });
-      LB.lib.forEach(e => e._t = " " + [e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
+      const C = await CR; for (const e of LB.lib) { const r = C[await fpOf(e.img)] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; }
+      LB.lib.forEach(e => e._t = " " + [e.artist, e.posted, e.caption, e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
       LB.lib.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
     } catch (e) { $("linfo").textContent = "couldn't load: " + e.message; return; }
   }
   renderLib();
 }
+const fpOf = async u => [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(u.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 const refOf = e => e.folder + "/" + e.file;
 function libCount() { $("lcount").textContent = LB.sel.length ? `${LB.sel.length} picked` : "tap images to pick them"; LS.set("libSel", LB.sel); }
 function renderLib() {
-  const q = $("lq").value.trim(); const list = q ? LB.lib.filter(e => matches(q, e)) : LB.lib;
+  const q = $("lq").value.trim(); const all = q ? LB.lib.filter(e => matches(q, e)) : LB.lib, noName = all.filter(e => !e.artist).length, list = LB.un ? all.filter(e => !e.artist) : all;
   $("linfo").textContent = `${list.length} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first${LB.waiting ? ` · ${LB.waiting} waiting for the laptop to save them to Drive` : ""}`;
+  const u = $("lun"); u.textContent = LB.un ? "show all" : `${noName} with no confirmed artist`; u.onclick = () => { LB.un = !LB.un; renderLib(); };
   const g = $("lgrid"); g.innerHTML = "";
   for (const e of list.slice(0, 3000)) {
     const d = document.createElement("div"), r = refOf(e), n = LB.sel.indexOf(r);
     if (n >= 0) { d.classList.add("on"); d.dataset.n = n + 1; } if (isGif(e)) d.classList.add("gif");
     const im = new Image(); im.loading = "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer"; im.src = stillOf(e);
     im.onerror = () => { if (im.src !== e.img) im.src = e.img; else d.remove(); }; d.append(im);
-    d.onclick = () => { const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
+    const c = document.createElement("i"); c.className = e.artist ? "c" : "c no"; c.textContent = e.artist || "? " + e.posted; d.append(c);
+    d.onclick = () => { if (LB.sel.indexOf(r) < 0) toast(creditLine(e)); const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
     const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this");
     m.onclick = ev => { ev.stopPropagation(); LB.top = g.scrollTop; $("libv").classList.remove("on"); toast("finding more like it…"); LIKE.fromLib(e); }; d.append(m);
     d._r = r; g.appendChild(d);
