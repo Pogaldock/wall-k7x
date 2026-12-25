@@ -64,7 +64,7 @@ function arenaItem(b, board, title) {
     ar: im.width && im.height ? im.width / im.height : 0, page: (b.source && b.source.url) || `https://www.are.na/block/${b.id}`, src: "Are.na", credit: (b.source && b.source.title) || b.title || "",
     arenaId: b.id, title: b.title || "", desc: txt(b.description).slice(0, 300), cap: [b.source && b.source.title, b.title, txt(b.description)].filter((x, i, a) => x && a.indexOf(x) === i).join(" | ").slice(0, 900), tags: title ? [title] : [], board };
 }
-async function arenaBoard(slug, title, anywhere) {   // 100 images per request, handed out 20 at a time
+async function arenaBoard(slug, title, anywhere, many) {   // 100 images per request, handed out 20 at a time
   const B = AR.buf[slug] = AR.buf[slug] || { items: [], page: 0, end: false };
   if (!B.items.length && !B.end) {
     const pages = Math.max(1, Math.ceil((AR.len[slug] || 100) / 100)); B.page = anywhere ? 1 + rnd(pages) : B.page + 1;
@@ -74,7 +74,7 @@ async function arenaBoard(slug, title, anywhere) {   // 100 images per request, 
       B.items = (await r.json()).contents.map(b => arenaItem(b, slug, title || "")).filter(Boolean); }
     if (anywhere) shuffle(B.items);
   }
-  return B.items.splice(0, 20);
+  return B.items.splice(0, many || 20);
 }
 async function boardsOf(id) { return ((await arenaGet(`v3/blocks/${id}/connections?per=50`)).data || []).map(c => ({ slug: c.slug, title: (c.title || "").trim(), length: (c.counts || {}).contents || 0, open: c.visibility !== "private" })); }
 // the names of all the boards an image is saved on = how other people labelled it
@@ -148,7 +148,7 @@ const S = {
   pool: { label: "For you", async fetch(q, p) { if (q === "feed") return POOL.next(24);
     await POOL.all(); const ws = q.toLowerCase().split(/\s+/); return [...POOL.by.values()].filter(x => ws.every(w => (x.title + " " + x.tags.join(" ") + " " + x.credit).toLowerCase().includes(w))).slice((p - 1) * 30, p * 30).map(POOL.norm); } },
   arena: { label: "Are.na", async fetch(q, p) { const L = await arenaSearch(q); if (mode === "search") suggestChannels(L); if (!L.length) return []; const b = L[(p - 1) % Math.min(12, L.length)]; const out = await arenaBoard(b.slug, b.title); return out.length || p > 40 ? out : null; } },
-  board: { label: "Are.na", fetch: (slug, p, o) => arenaBoard(slug, "", o && o.anywhere) },
+  board: { label: "Are.na", fetch: (slug, p, o) => arenaBoard(slug, "", o && o.anywhere, o && o.many) },
   flickr: { label: "Flickr", async fetch(q, p, o) {
     const j = await ov(`https://api.openverse.org/v1/images/?source=flickr&page=${o && o.anywhere ? 1 + rnd(4) : p}&` + (q[0] === "@" ? "creator=" + encodeURIComponent(q.slice(1)) : "q=" + encodeURIComponent(q)));
     const small = u => /staticflickr\.com/.test(u) && !/_o\.\w+$/.test(u) ? u.replace(/(_[a-z])?\.(jpe?g|png|gif)$/i, "_n.$2") : null;
@@ -205,24 +205,33 @@ const FY = { labels: null, recent: [],
     for (let i = 0; i < (dry ? 3 : 1); i++) { const lab = this.labels && this.labels.length ? this.pickW(this.labels.map(([k, v]) => [k, Math.pow(v, .8)])) : null; if (lab) P.push([lab.slice(0, lab.indexOf("|")), lab.slice(lab.indexOf("|") + 1)]); }
     return P; } };
 
-// ---------- more like this: one picture or a whole group (25 Dec 2026) ----------
-// Every picture is 128 numbers (what it shows, its style, its colours): the feed's are in feed/vec.bin, the library's in clip-fetch phone-picks/like.bin.
-// Anything found live (boards, blogs, searches) is looked at here on the phone (like/worker.js) and only shown when it is close enough.
-const VEC = { D: 128, pool: null, lib: null,
-  read(b) { const u = new Uint8Array(b), m = new Map(); for (let o = 0; o + 134 <= u.length; o += 134) { let k = ""; for (let i = 0; i < 6; i++) k += u[o + i].toString(16).padStart(2, "0"); m.set(k, VEC.unit(new Int8Array(b, o + 6, 128))); } return m; },
-  unit(a) { let n = 0; for (const v of a) n += v * v; n = Math.sqrt(n) || 1; const o = new Float32Array(a.length); for (let i = 0; i < o.length; i++) o[i] = a[i] / n; return o; },
-  dot(a, b) { let s = 0; for (let i = 0; i < 128; i++) s += a[i] * b[i]; return s; },
-  async load() { await POOL.all(); const at = POOL.idx.built; if (this.at !== at) { const b = await fetch("feed/vec.bin?" + at).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null); if (b) { this.pool = this.read(b); this.at = at; } }
+// ---------- more like this: one picture or a whole group (rebuilt 25 Dec 2026, evening) ----------
+// 1. WHERE to look: first the Are.na boards your pictures already sit on (people collected the same thing there by hand), the ones holding most of your group first. Then boards with names like those, then blogs and searches.
+// 2. WHAT to show: every picture is 192 numbers (like/README.md). A group is described by what makes it different from everything else, and each picture found gets a score for that. Best first; below the bar = not shown.
+// The feed's numbers: feed/vec.bin. The library's: clip-fetch phone-picks/like.bin. Which boards hold which picks: clip-fetch phone-picks/boards-of.json.
+const D_ = 192;
+const VEC = { pool: null, lib: null, w: null, mu: null,
+  read(b) { const u = new Uint8Array(b), m = new Map(), R = 6 + D_; for (let o = 0; o + R <= u.length; o += R) { let k = ""; for (let i = 0; i < 6; i++) k += u[o + i].toString(16).padStart(2, "0"); m.set(k, VEC.unit(new Int8Array(b, o + 6, D_))); } return m; },
+  unit(a) { let n = 0; for (const v of a) n += v * v; n = Math.sqrt(n) || 1; const o = new Float32Array(D_); for (let i = 0; i < D_; i++) o[i] = a[i] / n; return o; },
+  dot(a, b) { let s = 0; for (let i = 0; i < D_; i++) s += a[i] * b[i]; return s; },
+  async load() { if (!this.w) { const f = new Float32Array(await fetch("like/scale.bin?" + BUILD).then(r => r.arrayBuffer())); this.w = f.slice(0, D_); this.mu = f.slice(D_, 2 * D_); }
+    await POOL.all(); const at = POOL.idx.built; if (this.at !== at) { const b = await fetch("feed/vec.bin?" + at).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null); if (b) { this.pool = this.read(b); this.at = at; } }
     if (!this.lib && LS.get("tok", "")) { const c = await this.saved(); if (c) this.lib = this.read(c); else await this.fresh("").catch(() => {}); } this.lib = this.lib || new Map(); this.pool = this.pool || new Map(); },
-  async saved() { try { const r = await (await caches.open("lib1")).match("/__lib/like.bin"); return r ? r.arrayBuffer() : null; } catch (e) { return null; } },
-  async fresh(sha) { if (sha && LS.get("likeSha", "") === sha && await this.saved()) return; const r = await gh("contents/phone-picks/like.bin", { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) return; const b = await r.arrayBuffer(); this.lib = this.read(b); try { await (await caches.open("lib1")).put("/__lib/like.bin", new Response(b)); LS.set("likeSha", sha); } catch (e) {} } };
+  async saved() { try { const r = await (await caches.open("lib1")).match("/__lib/like192"); return r ? r.arrayBuffer() : null; } catch (e) { return null; } },
+  async fresh(sha) { if (sha && LS.get("likeSha", "") === sha && await this.saved()) return; const r = await gh("contents/phone-picks/like.bin", { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) return; const b = await r.arrayBuffer(); if (b.byteLength % (6 + D_)) return; this.lib = this.read(b); try { await (await caches.open("lib1")).put("/__lib/like192", new Response(b)); LS.set("likeSha", sha); } catch (e) {} } };
+// which boards a picked picture sits on: from the saved list, else asked once and remembered
+const WHERE = { d: null, live: null,
+  async load() { if (this.d) return; this.live = (await LIBC.get("whereLive")) || {}; this.d = (await LIBC.get("where")) || { b: [], of: {} }; if (!this.d.b.length && LS.get("tok", "")) await this.fresh("").catch(() => {}); },
+  async fresh(sha) { const c = await LIBC.get("where"); if (sha && c && c.sha === sha) return; const d = JSON.parse(await ghRaw("phone-picks/boards-of.json")); d.sha = sha; this.d = d; await LIBC.set("where", d); },
+  async of(it) { const L = this.d.of[it.fp]; if (L) return L.map(i => this.d.b[i]); if (!it.arenaId) return []; if (this.live[it.arenaId]) return this.live[it.arenaId];
+    const B = (await boardsOf(it.arenaId)).filter(b => b.open && b.length > 5 && b.length < 15000).map(b => [b.slug, b.title, b.length]); this.live[it.arenaId] = B; clearTimeout(this.t); this.t = setTimeout(() => LIBC.set("whereLive", this.live), 1500); return B; } };
 const EYE = { w: null, id: 0, wait: new Map(), busy: 0, state: "",
   open() { if (this.w) return; try { this.w = new Worker("like/worker.js?v=" + BUILD, { type: "module" }); } catch (e) { this.state = "off"; return; } this.state = "loading";
     this.w.onmessage = ({ data: m }) => { if (m.ready) { this.state = "on"; return; } if (m.fail) { this.why = m.fail; this.off(); return; } const o = this.wait.get(m.id); this.busy--; if (!o) return; o.got(m.i, m.z); if (!--o.n) { this.wait.delete(m.id); o.end(); } }; this.w.onerror = e => { this.why = e.message || "worker"; this.off(); }; },
   off() { this.state = "off"; for (const o of this.wait.values()) o.end(); this.wait.clear(); this.busy = 0; },
   stop() { if (this.w) this.w.postMessage({ stop: this.id }); },
   look(urls, got) { this.open(); if (this.state === "off" || !urls.length) return Promise.resolve(); return new Promise(end => { const id = ++this.id; this.busy += urls.length; this.wait.set(id, { n: urls.length, got, end }); this.w.postMessage({ id, urls }); }); } };
-const LIKE = { items: [], C: [], q: [], src: new Map(), no: [], name: "", n: 0,
+const LIKE = { items: [], M: [], q: [], src: new Map(), no: [], name: "", n: 0,
   // a library entry, with where it came from worked out
   item(e) { const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
     const it = { ...e, tags: e.tags || [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, blog, sub: e.src === "Flickr" ? e.artist || (/^found on/.test(e.credit || "") ? "" : String(e.credit || "").split(" · ")[0].trim()) : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
@@ -230,45 +239,61 @@ const LIKE = { items: [], C: [], q: [], src: new Map(), no: [], name: "", n: 0,
   start(it) { this.go([it], ""); },
   fromLib(e) { this.go([this.item(e)], ""); },
   group(L, name) { this.go(L.map(e => this.item(e)), name); },
-  go(items, name) { EYE.stop(); EYE.open(); this.items = items; this.name = name; this.C = []; this.q = []; this.no = []; this.src = new Map(); this.n = this.tested = this.passed = this.slack = this.dry = 0; const r = this.ready = this.prepare(items).catch(e => { this.err = String(e); }); setMode("like"); return r; },
+  go(items, name) { EYE.stop(); EYE.open(); this.items = items; this.name = name; this.M = []; this.q = []; this.no = []; this.src = new Map(); this.finds = []; this.got = []; this.twins = 0; this.asked = 0; this.t0 = Date.now(); this.n = this.tested = this.passed = this.slack = this.dry = 0; const r = this.ready = this.prepare(items).catch(e => { this.err = String(e && e.stack || e); }); setMode("like"); return r; },
   async prepare(items) {
-    const my = this.items; await Promise.all([VEC.load(), LOOK.cached()]); const Z = [], miss = [];
-    for (const it of items) { const z = VEC.pool.get(it.id) || it.z || VEC.lib.get(it.fp || await fpOf(it.img)); if (z) Z.push(z); else miss.push(it); }
+    const my = this.items, core = this.name && items.length > 90 ? items.slice(0, 90) : items; await Promise.all([VEC.load(), LOOK.cached(), WHERE.load()]); const Z = [], miss = [];   // a folder is in order of how well each fits: its first 90 say what it is
+    await Promise.all(items.map(async it => { it.fp = it.fp || await fpOf(it.img); }));
+    for (const it of core) { const z = VEC.pool.get(it.id) || it.z || VEC.lib.get(it.fp); if (z) Z.push(z); else miss.push(it); }
+    const boards = this.boards(core);
     if (miss.length && (Z.length < 12 || miss.length > Z.length)) await EYE.look(shuffle([...miss]).slice(0, 40).map(it => /media\.tumblr/.test(it.img) ? tumblrSmall(it) : stillOf(it)), (i, z) => { if (z) Z.push(z); });   // not sorted yet: looked at now
-    if (my !== this.items) return; if (Z.length && VEC.pool.size) { this.C = this.centres(Z); this.rank(); } else this.q = items.flatMap(it => (POOL.by.get(it.id) || it).sim || []); this.sources(); },
-  full: () => mode === "like" && (pending.length > 30 || document.body.offsetHeight - scrollY > innerHeight * 7),   // enough ready below: rest until he scrolls
-  // a group can hold several kinds of picture: up to 10 centres, each pulled a little towards what the whole group has in common
-  centres(Z) {
-    const mean = L => { const o = new Float32Array(128); for (const z of L) for (let i = 0; i < 128; i++) o[i] += z[i]; return VEC.unit(o); }, all = mean(Z); let C;
-    if (Z.length <= 6) C = Z.map(z => ({ z, n: 1 }));
-    else { const k = Math.min(10, 1 + Math.round(Math.sqrt(Z.length / 2))), P = [Z.reduce((a, z) => VEC.dot(z, all) > VEC.dot(a, all) ? z : a)]; while (P.length < k) P.push(Z.reduce((a, z) => { const d = Math.max(...P.map(p => VEC.dot(p, z))); return d < a[0] ? [d, z] : a; }, [9, Z[0]])[1]);
-      let G; for (let r = 0; r < 8; r++) { G = P.map(() => []); for (const z of Z) { let b = 0, v = -9; P.forEach((p, i) => { const d = VEC.dot(p, z); if (d > v) { v = d; b = i; } }); G[b].push(z); } G.forEach((g, i) => { if (g.length) P[i] = mean(g); }); }
-      C = P.map((z, i) => ({ z, n: G[i].length })).filter(c => c.n >= Math.max(1, Z.length * .03)); }
-    const mix = Z.length > 6 ? .55 : .7; if (C.length > 1) C = C.map(c => ({ z: VEC.unit(c.z.map((v, i) => v * mix + all[i] * (1 - mix))), n: c.n })); return C; },
-  // the feed, best first; the groups inside the group take turns, bigger ones more often
-  rank() { const P = [...VEC.pool].filter(([k]) => POOL.by.has(k)), place = this.C.length > 1 ? 30 : 45;
-    for (const c of this.C) { const S = P.map(([k, z]) => [VEC.dot(z, c.z), k]).sort((a, b) => b[0] - a[0]); c.bar = Math.min(this.items.length > 6 ? .6 : .46, Math.max(.34, S.length > place ? S[place][0] : .34)); c.L = S.filter((x, i) => x[0] >= c.bar || (i < 5 && x[0] > .28)).map(x => x[1]); c.i = 0; }
-    const used = new Set(); for (;;) { const c = this.C.filter(c => c.i < c.L.length).sort((a, b) => (a.i + 1) / a.n - (b.i + 1) / b.n)[0]; if (!c) break; const k = c.L[c.i++]; if (!used.has(k)) { used.add(k); this.q.push(k); } } },
-  fits(z, live) { let best = -9, near = -9; for (const c of this.C) { const d = VEC.dot(z, c.z); near = Math.max(near, d); best = Math.max(best, d - c.bar); } for (const n of this.no) { const d = VEC.dot(z, n); if (d > .4 && d > near) return -9; } return best - (live ? .04 : 0) + this.slack; },
-  hide(it) { const z = it.z || VEC.pool.get(it.id); if (z) this.no.push(z); },   // × while looking for more: nothing closer to that one either
-  put(k, q, o, w) { if (!q) return; const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = this.src.get(id); if (s) s.w += w; else this.src.set(id, { k, q, o, w, n: 0, p: 0 }); },
-  from(it, w = 1) { const any = { anywhere: true };
-    if (it.src === "Tumblr" || it.blog) for (const b of new Set([it.root || (it.src === "Tumblr" ? String(it.credit || "").replace(".tumblr.com", "") : ""), it.src === "Tumblr" ? it.sub : "", it.blog])) if (/^[a-z0-9-]+$/i.test(b || "")) this.put("tumblr", b, any, w);
-    if (it.arenaId) this.ask.push(it.arenaId); if (it.src === "Flickr" && it.ov && it.sub) this.put("flickr", "@" + it.sub, undefined, w);
-    if (it.src === "Wellcome") this.put("wellcomeLike", (/[?&]id=(\w+)/.exec(it.page) || [])[1], undefined, w * 2); if (it.src === "Internet Archive") this.put("archiveItem", (/details\/([^/?#]+)/.exec(it.page) || [])[1], undefined, w); },
-  sources() { this.ask = []; for (const it of shuffle([...this.items]).slice(0, 120)) this.from(it); this.q.slice(0, 30).forEach(k => { const x = POOL.by.get(k); if (x) this.from(x, .5); });   // blogs that already gave look-alikes
-    for (const w of this.words()) { this.put("arena", w, undefined, 1.2); this.put("flickr", w, undefined, .8); this.put("wellcome", w, { anywhere: true }, .4); this.put("archive", w, { anywhere: true }, .4); } },
+    if (my !== this.items) return; if (Z.length && VEC.pool.size) { this.learn(Z); this.rank(); } else this.q = items.flatMap(it => (POOL.by.get(it.id) || it).sim || []);
+    await Promise.race([boards, sleep(4000)]); if (my !== this.items) return; this.others(core); },
+  // a mixed group is split into up to 3 kinds, each scored on its own
+  split(Z, k) { if (k < 2) return [Z]; const mean = L => { const o = new Float32Array(D_); for (const z of L) for (let i = 0; i < D_; i++) o[i] += z[i]; return VEC.unit(o); }, all = mean(Z), P = [Z.reduce((a, z) => VEC.dot(z, all) > VEC.dot(a, all) ? z : a)];
+    while (P.length < k) P.push(Z.reduce((a, z) => { const d = Math.max(...P.map(p => VEC.dot(p, z))); return d < a[0] ? [d, z] : a; }, [9, Z[0]])[1]); let G;
+    for (let r = 0; r < 12; r++) { G = P.map(() => []); for (const z of Z) { let b = 0, v = -9; P.forEach((p, i) => { const d = VEC.dot(p, z); if (d > v) { v = d; b = i; } }); G[b].push(z); } G.forEach((g, i) => { if (g.length) P[i] = mean(g); }); }
+    const out = G.filter(g => g.length >= Math.max(3, Z.length * .06)); return out.length ? out : [Z]; },
+  model(Z) { const P = [...VEC.pool.values()]; return this.split(Z, Z.length < 24 ? 1 : Z.length < 60 ? 2 : 3).map(G => { const v = new Float32Array(D_); for (const z of G) for (let i = 0; i < D_; i++) v[i] += z[i] / G.length; for (let i = 0; i < D_; i++) v[i] = (v[i] - VEC.mu[i]) * VEC.w[i];
+    let a = 0, b = 0; for (const p of P) { const d = VEC.dot(p, v); a += d; b += d * d; } a /= P.length; const sd = Math.sqrt(Math.max(1e-9, b / P.length - a * a)); return { v: v.map(x => x / sd), m: a / sd, n: G.length }; }); },
+  z(M, z) { let b = -99; for (const m of M) b = Math.max(b, VEC.dot(z, m.v) - m.m); return b; },   // how far above an ordinary picture, in steps of ordinary spread
+  learn(Z) { this.M = this.model(Z); this.pz = [...VEC.pool].filter(([k]) => POOL.by.has(k)).map(([k, z]) => [this.z(this.M, z), k]).sort((a, b) => b[0] - a[0]);
+    if (Z.length >= 6) { const S = []; for (let r = 0; r < 3; r++) { const L = shuffle([...Z]), h = L.length >> 1, M = this.model(L.slice(0, h)); for (const z of L.slice(h)) S.push(this.z(M, z)); } S.sort((a, b) => a - b); this.lo = Math.max(2.2, Math.min(3.2, S[S.length >> 2])); this.hi = Math.max(2.8, Math.min(3.8, S[S.length >> 1])); }   // the bar = how well the group's own pictures recognise each other
+    else { this.lo = 2.3; this.hi = 3; } },   // measured on 27 boards made by people: around 3 is where matches stop being good, whatever the subject
+  rank() { this.q = this.pz.filter(x => x[0] >= this.hi).map(x => x[1]); this.pz = new Map(this.pz.map(x => [x[1], x[0]])); },
+  put(k, q, pr, o, x) { if (!q) return; const id = k + "|" + q, s = this.src.get(id); if (s) { s.pr = Math.max(s.pr, pr); return; } this.src.set(id, { k, q, o, pr, n: 0, p: 0, ...x }); },
+  async boards(items) {   // the boards that hold most of the group, small ones counting more: 4 of 15 says more than 12 of 9000
+    const C = this.C = new Map(), my = this.items; let first = 1; const count = B => { for (const [slug, title, len] of B) { const c = C.get(slug) || { slug, title, len, n: 0 }; c.n++; C.set(slug, c); } }, rate = () => {
+      if (my !== this.items) return; const min = items.length > 12 ? 2 : 1; let S = [...C.values()].filter(c => c.n >= min && c.len > 5); if (S.length < 6) S = [...C.values()].filter(c => c.len > 5); S.forEach(c => { c.w = (c.n - .7) / Math.pow(c.len + 60, .6); }); S.sort((a, b) => b.w - a.w); const top = (S[0] || {}).w || 1;
+      for (const c of S.slice(0, 60)) { AR.len[c.slug] = c.len; this.put("board", c.slug, .12 + .5 * c.w / top, { anywhere: true, many: 40 }, { len: c.len }); }
+      this.names(S.slice(0, 40)); };
+    const know = items.filter(it => WHERE.d.of[it.fp]), ask = shuffle(items.filter(it => !WHERE.d.of[it.fp] && it.arenaId)).slice(0, know.length > 15 ? 6 : 24);
+    for (const it of know) count(await WHERE.of(it)); if (know.length) rate(); for (let i = 0; i < ask.length; i += 6) { await Promise.all(ask.slice(i, i + 6).map(it => WHERE.of(it).then(count).catch(() => {}))); if (my !== this.items) return; rate(); } },
+  names(S) {   // short board names are what people call this look: used to find more boards
+    for (const c of S) { const t = String(c.title || "").toLowerCase().replace(/[^\p{L}\p{N} '&-]+/gu, " ").replace(/\s+/g, " ").trim(); if (t.length < 4 || t.split(" ").length > 3 || FILLER.test(t) || junkTag(t) || /^(typo|type|graphic|logo|brand|web|poster|draw|illustration)/.test(t) || this.finds.some(f => f.t === t || f.t.startsWith(t.slice(0, 7)))) continue; if (this.finds.length < 10) this.finds.push({ t }); } },
+  others(core) { const n = core.length;
+    for (const it of shuffle([...core]).slice(0, 80)) this.from(it, .12); this.q.slice(0, 12).forEach(k => { const x = POOL.by.get(k); if (x) this.from(x, .08); });
+    for (const w of this.words()) { if (!this.finds.some(f => f.t === w)) this.finds.push({ t: w }); this.put("flickr", w, .07); this.put("wellcome", w, .05, { anywhere: true }); this.put("archive", w, .05, { anywhere: true }); } },
+  from(it, pr) { const any = { anywhere: true };
+    if (it.src === "Tumblr" || it.blog) for (const b of new Set([it.root || (it.src === "Tumblr" ? String(it.credit || "").replace(".tumblr.com", "") : ""), it.src === "Tumblr" ? it.sub : "", it.blog])) if (/^[a-z0-9-]+$/i.test(b || "")) this.put("tumblr", b, pr, any);
+    if (it.src === "Flickr" && it.ov && it.sub) this.put("flickr", "@" + it.sub, pr); if (it.src === "Wellcome") this.put("wellcomeLike", (/[?&]id=(\w+)/.exec(it.page) || [])[1], pr * 2); if (it.src === "Internet Archive") this.put("archiveItem", (/details\/([^/?#]+)/.exec(it.page) || [])[1], pr); },
   words() {   // what these pictures show, as search words
     const W = new Map(), I = new Set(this.items.map(it => LOOK.at.get(it.fp)).filter(i => i !== undefined)); if (LOOK.words && I.size) for (const w in LOOK.words) { let s = 0; LOOK.words[w].forEach((i, r) => { if (I.has(i)) s += 1 - r / 60; }); if (s > 0) W.set(w, s * (w.length > 3 ? 1 : .5)); }
-    const out = this.name && !/^\d|board|unsorted/i.test(this.name) ? this.name.toLowerCase().replace(/[“”"·]/g, " ").split(/ & | and |,/).map(x => x.trim()).filter(Boolean).slice(0, 2) : []; for (const [w] of [...W].sort((a, b) => b[1] - a[1]).slice(0, 7)) if (!out.includes(w)) out.push(w);
-    if (!W.size) for (const it of this.items.slice(0, 5)) for (const t of (it.tags || []).slice(0, 3)) { const k = String(t).toLowerCase(); if (!junkTag(k) && !out.includes(k)) out.push(k); } return out.slice(0, 9); },
-  next() { const out = []; while (this.q.length && out.length < 14) { const k = this.q.shift(), x = POOL.by.get(k), z = VEC.pool.get(k); if (x && (!z || !this.no.length || this.fits(z) > -1)) out.push(POOL.norm(x)); } return out; },
-  async plan() { await this.ready; const P = [["like", "x"]]; this.n++; if (EYE.state === "off" || !this.C.length || EYE.busy > 110) return P;
-    if (this.ask.length) await Promise.race([Promise.all(this.ask.splice(0, 3).map(id => boardsOf(id).then(B => { for (const b of B) if (b.open && b.length > 5 && b.length < 4000) { AR.len[b.slug] = b.length; this.put("board", b.slug, { anywhere: true }, b.length < 600 ? 1 : .6); } }).catch(() => {}))), sleep(3500)]);
-    const S = [...this.src.values()].filter(s => !s.on && !(s.n >= 40 && s.p / s.n < .04)), val = s => s.w * (s.p + .6) / (s.n + 6) * (.4 + Math.random()); for (const s of S.sort((a, b) => val(b) - val(a)).slice(0, 6)) { s.on = 1; setTimeout(() => { s.on = 0; }, 9000); P.push([s.k, s.q, s.o]); } return P; },
-  async check(L, k, q, o, my) { const s = this.src.get(k + "|" + q + (o && o.tag ? "#" + o.tag : "")) || {}; L = shuffle(L.filter(it => { const u = key(it.img); return !seenNow.has(u) && !known.has(u) && !hidden.has(u) && !this.seen(u); })).slice(0, 30); if (!L.length) { s.n = (s.n || 0) + 8; return; }
-    await EYE.look(L.map(it => it.thumb || it.img), (i, z) => { if (my !== runId || mode !== "like") return; s.on = 0; if (!z) return; this.tested++; s.n++; if (++this.dry > 90 && !this.q.length && this.slack < .07) { this.slack += .01; this.dry = 0; }   // nothing for a long while: a little less strict
-      if (this.fits(z, true) < 0) return; this.dry = 0; s.p++; this.passed++; const it = L[i]; it.z = z; if (add([it])) { loadMore.dry = 0; $("status").textContent = say(); } if (this.fits(z, true) > .05) this.from(it, .5); }); },
+    const out = this.name && !/^\d|board|unsorted/i.test(this.name) ? this.name.toLowerCase().replace(/[“”"·]/g, " ").split(/ & | and |,/).map(x => x.trim()).filter(Boolean).slice(0, 2) : []; for (const [w] of [...W].sort((a, b) => b[1] - a[1]).slice(0, 5)) if (!out.includes(w)) out.push(w);
+    if (!W.size) for (const it of this.items.slice(0, 5)) for (const t of (it.tags || []).slice(0, 3)) { const k = String(t).toLowerCase(); if (!junkTag(k) && !out.includes(k)) out.push(k); } return out.slice(0, 6); },
+  hide(it) { const z = it.z || VEC.pool.get(it.id); if (z) this.no.push(z); },   // × while looking for more: nothing closer to that one either
+  have(z) { for (const v of VEC.lib.values()) if (VEC.dot(z, v) > .95) return true; for (const v of this.got) if (VEC.dot(z, v) > .95) return true; return false; },   // the same picture posted again somewhere else: already yours, or already shown
+  not(z) { return this.no.some(n => VEC.dot(z, n) > .6); },
+  full: () => mode === "like" && (pending.length > 60 || document.body.offsetHeight - scrollY > innerHeight * 9),   // enough ready below: rest until he scrolls
+  // from the feed: only what is clearly right. The rest waits 5 seconds, so better pictures from the boards can come first
+  next() { const out = [], wait = EYE.state !== "off" && this.src.size && Date.now() - this.t0 < 6000; while (this.q.length && out.length < 14) { const k = this.q[0], s = this.pz.get ? this.pz.get(k) : 9; if (wait && s < this.hi + 1.5) break; this.q.shift(); const x = POOL.by.get(k), z = VEC.pool.get(k); if (x && !(z && this.not(z))) out.push({ ...POOL.norm(x), _s: s - .8 }); } return out; },
+  async plan() { await this.ready; const P = [["like", "x"]]; this.n++; if (EYE.state === "off" || !this.M.length || EYE.busy > 130) return P;
+    const f = this.finds.find(f => !f.on); if (f && this.n > 1 && this.n % 2 === 0) { f.on = 1; arenaSearch(f.t).then(L => L.filter(b => b.length < 6000).slice(0, 6).forEach((b, i) => { AR.len[b.slug] = b.length; this.put("board", b.slug, .3 - i * .02, { anywhere: true, many: 40 }, { len: b.length }); })).catch(() => { f.on = 0; }); }
+    const val = s => (s.p + 5 * s.pr) / (s.n + 5) * (.85 + Math.random() * .3), S = [...this.src.values()].filter(s => !s.on && !(s.out > 1) && !(s.n >= 30 && s.p / s.n < .05)).map(s => [val(s), s]).sort((a, b) => b[0] - a[0]).map(x => x[1]), B = S.filter(s => s.k === "board"), O = S.filter(s => s.k !== "board"), pick = B.slice(0, 4).concat(O.slice(0, B.length > 3 ? (this.n % 3 === 0 ? 1 : 0) : 5 - Math.min(3, B.length)));
+    for (const s of pick) { s.on = 1; setTimeout(() => { s.on = 0; }, 8000); P.push([s.k, s.q, s.o]); } return P; },
+  async check(L, k, q, o, my) { const s = this.src.get(k + "|" + q) || {}; L = L.filter(it => { const u = key(it.img); return !seenNow.has(u) && !known.has(u) && !hidden.has(u) && !this.seen(u); }).slice(0, 40); if (!L.length) { s.out = (s.out || 0) + 1; s.on = 0; return; }
+    await EYE.look(L.map(it => it.thumb || it.img), (i, z) => { if (my !== runId || mode !== "like") return; s.on = 0; if (!z) return; this.tested++; s.n++; if (++this.dry > (this.passed < 30 ? 50 : 120) && this.slack < .8) { this.slack += .2; this.dry = 0; }   // nothing for a long while: a little less strict
+      const v = this.z(this.M, z), bar = (k === "board" ? this.lo : this.hi) - this.slack; if (v < bar || this.not(z)) return; this.dry = 0; s.p++; if (this.have(z)) { this.twins++; return; } this.got.push(z); this.passed++; const it = L[i]; it.z = z; it._s = v; if (add([it])) { loadMore.dry = 0; $("status").textContent = say(); }
+      if (v > this.hi + .5) { this.from(it, .15); if (it.arenaId && this.asked < 12 && Date.now() - (this.askAt || 0) > 4000) { this.asked++; this.askAt = Date.now(); boardsOf(it.arenaId).then(B => { for (const b of B) if (b.open && b.length > 5 && b.length < 1500) { AR.len[b.slug] = b.length; this.put("board", b.slug, .1 + 6 / (b.length + 60), { anywhere: true, many: 40 }, { len: b.length }); } }).catch(() => {}); } } }); },
   seen(u) { const S = this.src.seen || (this.src.seen = new Set()); if (S.has(u)) return true; S.add(u); return false; } };
 S.wellcomeLike = { label: "Wellcome", async fetch(id, p) { if (p > 1 || !id) return []; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images/${id}?include=withSimilarFeatures`)).json(); return (j.withSimilarFeatures || []).map(x => S.wellcome.item(x, "")); } };
 S.archiveItem = { label: "Internet Archive", fetch: (id, p) => p > 1 || !id ? [] : S.archive.files(id, "", "", "", 40) };
@@ -358,7 +383,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798194001";
+const BUILD = "1798225011";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -471,7 +496,9 @@ function add(items) {
     // the same page saved many times on Are.na = same picture: allow one image per source page
     const pk = it.src === "Are.na" && it.page && !/are\.na\/block\//.test(it.page) ? "page:" + it.page.replace(/[?#].*$/, "").replace(/\/$/, "") : null;
     if (seenNow.has(k) || (pk && seenNow.has("p" + pk)) || hidden.has(k) || known.has(k) || keptSet.has(it.img)) continue;   // no duplicates, ever
-    seenNow.add(k); if (pk) seenNow.add("p" + pk); n++; pending.splice(Math.max(0, pending.length - rnd(16)), 0, it);   // mix the sources
+    seenNow.add(k); if (pk) seenNow.add("p" + pk); n++;
+    if (it._s !== undefined) { let j = pending.length; while (j > 0 && (pending[j - 1]._s === undefined || pending[j - 1]._s < it._s)) j--; pending.splice(j, 0, it); }   // more like this: best first
+    else pending.splice(Math.max(0, pending.length - rnd(16)), 0, it);   // mix the sources
   }
   return n;
 }
@@ -758,7 +785,7 @@ function libRefresh(say = () => {}) {   // one at a time; resolves true when the
     const fps = await Promise.all(out.map(e => fpOf(e.img)));
     out.forEach((e, i) => { e.fp = fps[i]; const r = C[fps[i]] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; });
     out.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
-    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now(); LOOK.load(root).catch(() => {}); VEC.fresh(sha("like.bin")).catch(() => {});
+    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now(); LOOK.load(root).catch(() => {}); VEC.fresh(sha("like.bin")).catch(() => {}); if (sha("boards-of.json")) WHERE.fresh(sha("boards-of.json")).catch(() => {});
     if (changed) { LB.next = { lib: out, waiting, sig }; if (!failed) { await LIBC.set("files", F); await LIBC.set("list", { lib: out.map(slim), waiting, sig }); } }
     return changed;
   })().finally(() => { LB.busy = null; });

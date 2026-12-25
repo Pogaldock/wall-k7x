@@ -6,7 +6,7 @@
 # Work state (blog scores, numbers for each pooled image) lives on the "data" branch as one replaced commit, so the repo stays small.
 import json,os,io,re,time,html,random,hashlib,collections,concurrent.futures as cf,urllib.request,urllib.parse as U,sys
 import numpy as np
-sys.path.insert(0,'tools'); from colour import hist
+sys.path.insert(0,'tools'); 
 T0=time.time(); SRC=json.load(open("taste/sources.json")); P=np.load("taste/picks.npy").astype(np.float32); G=np.array(json.load(open("taste/groups.json")))
 UA={"User-Agent":"Mozilla/5.0 (compatible; personal-image-wall/2.0)"}; POOL=6000; CHUNK=300
 ST=json.load(open("state/state.json")) if os.path.exists("state/state.json") else {"blogs":{},"people":{},"seen":[]}
@@ -91,7 +91,6 @@ def run(f,L,w,limit=240):   # each source gets a time limit, so one slow site ca
         for x in ex.map(lambda a:(lambda:f(a))() if time.time()-t1<limit else [],L): out+=x or []
     return out
 from PIL import Image
-HI={}   # colour fingerprint of each new image
 def fetch(x):
     d=g(x["thumb"],20,2,True)
     try:
@@ -99,7 +98,7 @@ def fetch(x):
         if min(w,h)<120 or max(w,h)/min(w,h)>3.2: return None
         im.thumbnail((256,256)); a=np.asarray(im.convert("L"),np.float32)
         if a.std()<9: return None                       # flat colour or empty
-        x["ar"]=round(w/h,3); HI[x["id"]]=hist(im); return im
+        x["ar"]=round(w/h,3); return im
     except Exception: return None
 import torch,open_clip
 M,_,PRE=open_clip.create_model_and_transforms("ViT-B-32",pretrained="laion2b_s34b_b79k"); M.eval(); TOK=open_clip.get_tokenizer("ViT-B-32")
@@ -140,13 +139,17 @@ def count():   # add this source's results to the running score of each blog and
     ST["blogs"]={b:v for b,v in ST["blogs"].items() if b in SRC["tumblr"] or v[0]<20 or v[1]/v[0]>=.25}
     ALL.update({k:v[:] for k,v in tally.items()}); tally.clear()
 ALL={}
-MP=np.load("taste/map-clip.npz")
-def vec(L,E):
-    b=open("feed/vec.bin","rb").read() if os.path.exists("feed/vec.bin") else b""; have={b[o:o+6].hex():b[o:o+134] for o in range(0,len(b),134)}; miss=[(x,e) for x,e in zip(L,E) if x["id"] not in have]
-    with cf.ThreadPoolExecutor(16) as ex: list(ex.map(lambda t:fetch(dict(t[0])),[t for t in miss if t[0]["id"] not in HI][:400]))   # kept earlier without a colour fingerprint: fetched once more
-    for x,e in miss:
-        if x["id"] in HI: z=np.r_[e/np.linalg.norm(e),HI[x["id"]]]@MP["A"]+MP["b"]; have[x["id"]]=bytes.fromhex(x["id"])+np.clip(np.round(z/np.linalg.norm(z)*127),-127,127).astype(np.int8).tobytes()
-    open("feed/vec.bin","wb").write(b"".join(have[x["id"]] for x in L if x["id"] in have)); print("numbers for more like this:",sum(x["id"] in have for x in L),"of",len(L),"new",len(miss),flush=True)
+import eye
+def vec(L,E):   # keeps what is there; new images are looked at once with the phone's own model
+    have=eye.read("feed/vec.bin"); miss=[x for x in L if x["id"] not in have][:1500]; n=0
+    if miss: eye.look(Image.new("RGB",(8,8)))
+    def one(x):
+        try: im=fetch(dict(x)); return x["id"],eye.record(x["id"],im) if im is not None else None
+        except Exception: return x["id"],None
+    with cf.ThreadPoolExecutor(8) as ex:
+        for i,r in ex.map(one,miss):
+            if r: have[i]=r; n+=1
+    open("feed/vec.bin","wb").write(b"".join(have[x["id"]] for x in L if x["id"] in have)); print("numbers for more like this:",sum(x["id"] in have for x in L),"of",len(L),"new",n,flush=True)
 def publish():   # writes the feed and the work state; called after every source, so a stopped run still leaves its results
     global O,L
     K,Kv=list(KEEP),list(KE)
@@ -171,7 +174,7 @@ def publish():   # writes the feed and the work state; called after every source
     os.makedirs("feed/pool",exist_ok=True); [os.remove("feed/pool/"+f) for f in os.listdir("feed/pool")]
     n=0
     for k in range(0,len(O),CHUNK): json.dump(O[k:k+CHUNK],open(f"feed/pool/{n}.json","w"),separators=(",",":"),ensure_ascii=False); n+=1
-    # "more like this" on the phone: 128 numbers per feed image (6 bytes name + 128 bytes), same kind as the library's like.bin (see like/README.md)
+    # "more like this" on the phone: 192 numbers per feed image (6 bytes name + 192 bytes), same kind as the library's like.bin (see like/README.md)
     vec(L,E)
     # what the phone uses to keep going forever, live: sources with how often they fitted (used by "for you"; "surprise" ignores it)
     rate=lambda v:round((v[1]+1)/(v[0]+4),2)

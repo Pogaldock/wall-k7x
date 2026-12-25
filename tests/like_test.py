@@ -19,7 +19,7 @@ async def main():
             await g.evaluate(js); await g.wait_for_timeout(3500); await g.screenshot(path=f"{O}/{n}-a.png"); t=3.5
             while t<secs: await g.evaluate("scrollBy(0,900)"); await g.wait_for_timeout(1500); t+=1.5
             R=await g.evaluate("[...document.querySelectorAll('.it')].map(d=>({s:d._still.slice(0,5)=='data:'?d._ff:d._still,c:d.querySelector('.s').textContent}))")
-            st=await g.evaluate("typeof EYE=='undefined'?'':JSON.stringify({eye:EYE.state,why:EYE.why,looked:LIKE.tested,passed:LIKE.passed,slack:LIKE.slack,groups:LIKE.C.length,err:LIKE.err,top:[...LIKE.src.values()].filter(s=>s.n).sort((a,b)=>b.p-a.p).slice(0,6).map(s=>s.k+':'+s.q+' '+s.p+'/'+s.n)})")
+            st=await g.evaluate("typeof EYE=='undefined'?'':JSON.stringify({eye:EYE.state,why:EYE.why,looked:LIKE.tested,passed:LIKE.passed,slack:LIKE.slack,kinds:LIKE.M.length,twins:LIKE.twins,err:LIKE.err,top:[...LIKE.src.values()].filter(s=>s.n).sort((a,b)=>b.p-a.p).slice(0,6).map(s=>s.k+':'+s.q+' '+s.p+'/'+s.n)})")
             json.dump(R,open(f"{O}/{n}.json","w")); print(n,len(R),"shown |",await g.inner_text("#status"),"|",st,flush=True); await g.screenshot(path=f"{O}/{n}-b.png")
         if CMP:
             for i in json.load(open(O+"/../q.json")): await run(i,f"(()=>{{const e=LB.lib.find(x=>x.fp=='{i}');document.getElementById('libv').classList.remove('on');LIKE.fromLib(e)}})()",30)
