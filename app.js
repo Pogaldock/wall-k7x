@@ -205,29 +205,71 @@ const FY = { labels: null, recent: [],
     for (let i = 0; i < (dry ? 3 : 1); i++) { const lab = this.labels && this.labels.length ? this.pickW(this.labels.map(([k, v]) => [k, Math.pow(v, .8)])) : null; if (lab) P.push([lab.slice(0, lab.indexOf("|")), lab.slice(lab.indexOf("|") + 1)]); }
     return P; } };
 
-// ---------- more like this one ----------
-const LIKE = { it: null, q: [], n: 0, done: new Set(),
-  start(it) { this.it = it; this.q = [...(it.sim || [])]; this.n = 0; this.done = new Set(this.q); setMode("like"); },
-  // from the library: its closest feed images (worked out overnight) + live ones from wherever it came from
-  async fromLib(e) {
-    const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
-    const it = { ...e, tags: e.tags || [], sim: [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, sub: e.src === "Flickr" ? e.artist || (/^found on/.test(e.credit || "") ? "" : String(e.credit || "").split(" · ")[0].trim()) : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
-    if (e.src === "Flickr" && it.sub) it.ov = it.ov || "lib"; it.blog = blog;
-    try { this.lib = this.lib || await fetch("feed/lib-sim.json", { cache: "no-cache" }).then(r => r.json());
-      const h = [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(e.img.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12); it.sim = this.lib[h] || []; } catch (x) {}
-    if (!it.sim.length) { await POOL.all(); const k = key(e.img), m = [...POOL.by.values()].find(x => key(x.img) === k); if (m) it.sim = m.sim; }
-    this.start(it); },
-  async next() { await POOL.all(); const out = []; if (!this.q.length && !this.done.size) { const s = POOL.by.get(this.it.id); if (s) { this.q = [...s.sim]; } }
-    while (this.q.length && out.length < 24) { const x = POOL.by.get(this.q.shift()); if (!x) continue; out.push(POOL.norm(x)); if (this.done.size < 600) for (const k of x.sim.slice(0, 6)) if (!this.done.has(k)) { this.done.add(k); this.q.push(k); } } return out; },
-  async plan() { const it = this.it, P = [["like", "x"]], any = { anywhere: true }; this.n++;
-    if (it.src === "Tumblr") { for (const b of new Set([it.root || it.credit.replace(".tumblr.com", ""), it.sub])) if (b) P.push(["tumblr", b, any]); if (it.tags && it.tags.length && it.sub && this.n < 6) P.push(["tumblr", it.sub, { tag: it.tags[(this.n - 1) % it.tags.length] }]); }
-    if (it.blog && it.src !== "Tumblr") P.push(["tumblr", it.blog, any]);
-    if (it.arenaId) { if (!this.boards || this.for !== it) { this.for = it; this.boards = shuffle((await boardsOf(it.arenaId).catch(() => [])).filter(b => b.open && b.length > 5 && b.length < 3000)); } for (let i = 0; i < 2; i++) { const b = this.boards[((this.n - 1) * 2 + i) % (this.boards.length || 1)]; if (b) P.push(["board", b.slug, any]); } }
-    if (it.src === "Flickr" && it.ov) P.push(["flickr", "@" + it.sub]);
-    if (it.src === "Flickr" && it.tags && it.tags.length) P.push(["flickr", it.tags.slice(0, 2).join(" ")]);
-    if (it.src === "Wellcome") P.push(["wellcomeLike", (/[?&]id=(\w+)/.exec(it.page) || [])[1]], ["wellcome", it.sub, any]);
-    if (it.src === "Internet Archive") P.push(["archiveItem", (/details\/([^/?#]+)/.exec(it.page) || [])[1]], ["archive", it.sub, any]);
-    return P; } };
+// ---------- more like this: one picture or a whole group (25 Dec 2026) ----------
+// Every picture is 128 numbers (what it shows, its style, its colours): the feed's are in feed/vec.bin, the library's in clip-fetch phone-picks/like.bin.
+// Anything found live (boards, blogs, searches) is looked at here on the phone (like/worker.js) and only shown when it is close enough.
+const VEC = { D: 128, pool: null, lib: null,
+  read(b) { const u = new Uint8Array(b), m = new Map(); for (let o = 0; o + 134 <= u.length; o += 134) { let k = ""; for (let i = 0; i < 6; i++) k += u[o + i].toString(16).padStart(2, "0"); m.set(k, VEC.unit(new Int8Array(b, o + 6, 128))); } return m; },
+  unit(a) { let n = 0; for (const v of a) n += v * v; n = Math.sqrt(n) || 1; const o = new Float32Array(a.length); for (let i = 0; i < o.length; i++) o[i] = a[i] / n; return o; },
+  dot(a, b) { let s = 0; for (let i = 0; i < 128; i++) s += a[i] * b[i]; return s; },
+  async load() { await POOL.all(); const at = POOL.idx.built; if (this.at !== at) { const b = await fetch("feed/vec.bin?" + at).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null); if (b) { this.pool = this.read(b); this.at = at; } }
+    if (!this.lib && LS.get("tok", "")) { const c = await this.saved(); if (c) this.lib = this.read(c); else await this.fresh("").catch(() => {}); } this.lib = this.lib || new Map(); this.pool = this.pool || new Map(); },
+  async saved() { try { const r = await (await caches.open("lib1")).match("/__lib/like.bin"); return r ? r.arrayBuffer() : null; } catch (e) { return null; } },
+  async fresh(sha) { if (sha && LS.get("likeSha", "") === sha && await this.saved()) return; const r = await gh("contents/phone-picks/like.bin", { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) return; const b = await r.arrayBuffer(); this.lib = this.read(b); try { await (await caches.open("lib1")).put("/__lib/like.bin", new Response(b)); LS.set("likeSha", sha); } catch (e) {} } };
+const EYE = { w: null, id: 0, wait: new Map(), busy: 0, state: "",
+  open() { if (this.w) return; try { this.w = new Worker("like/worker.js?v=" + BUILD, { type: "module" }); } catch (e) { this.state = "off"; return; } this.state = "loading";
+    this.w.onmessage = ({ data: m }) => { if (m.ready) { this.state = "on"; return; } if (m.fail) { this.why = m.fail; this.off(); return; } const o = this.wait.get(m.id); this.busy--; if (!o) return; o.got(m.i, m.z); if (!--o.n) { this.wait.delete(m.id); o.end(); } }; this.w.onerror = e => { this.why = e.message || "worker"; this.off(); }; },
+  off() { this.state = "off"; for (const o of this.wait.values()) o.end(); this.wait.clear(); this.busy = 0; },
+  stop() { if (this.w) this.w.postMessage({ stop: this.id }); },
+  look(urls, got) { this.open(); if (this.state === "off" || !urls.length) return Promise.resolve(); return new Promise(end => { const id = ++this.id; this.busy += urls.length; this.wait.set(id, { n: urls.length, got, end }); this.w.postMessage({ id, urls }); }); } };
+const LIKE = { items: [], C: [], q: [], src: new Map(), no: [], name: "", n: 0,
+  // a library entry, with where it came from worked out
+  item(e) { const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
+    const it = { ...e, tags: e.tags || [], arenaId: arenaIdOf(e.img) || (/are\.na\/block\/(\d+)/.exec(page) || [])[1] || "", root: blog, blog, sub: e.src === "Flickr" ? e.artist || (/^found on/.test(e.credit || "") ? "" : String(e.credit || "").split(" · ")[0].trim()) : e.src === "Tumblr" ? blog : (e.tags || [])[0] || "" };
+    if (e.src === "Flickr" && it.sub) it.ov = it.ov || "lib"; return it; },
+  start(it) { this.go([it], ""); },
+  fromLib(e) { this.go([this.item(e)], ""); },
+  group(L, name) { this.go(L.map(e => this.item(e)), name); },
+  go(items, name) { EYE.stop(); EYE.open(); this.items = items; this.name = name; this.C = []; this.q = []; this.no = []; this.src = new Map(); this.n = this.tested = this.passed = this.slack = this.dry = 0; const r = this.ready = this.prepare(items).catch(e => { this.err = String(e); }); setMode("like"); return r; },
+  async prepare(items) {
+    const my = this.items; await Promise.all([VEC.load(), LOOK.cached()]); const Z = [], miss = [];
+    for (const it of items) { const z = VEC.pool.get(it.id) || it.z || VEC.lib.get(it.fp || await fpOf(it.img)); if (z) Z.push(z); else miss.push(it); }
+    if (miss.length && (Z.length < 12 || miss.length > Z.length)) await EYE.look(shuffle([...miss]).slice(0, 40).map(it => /media\.tumblr/.test(it.img) ? tumblrSmall(it) : stillOf(it)), (i, z) => { if (z) Z.push(z); });   // not sorted yet: looked at now
+    if (my !== this.items) return; if (Z.length && VEC.pool.size) { this.C = this.centres(Z); this.rank(); } else this.q = items.flatMap(it => (POOL.by.get(it.id) || it).sim || []); this.sources(); },
+  full: () => mode === "like" && (pending.length > 30 || document.body.offsetHeight - scrollY > innerHeight * 7),   // enough ready below: rest until he scrolls
+  // a group can hold several kinds of picture: up to 10 centres, each pulled a little towards what the whole group has in common
+  centres(Z) {
+    const mean = L => { const o = new Float32Array(128); for (const z of L) for (let i = 0; i < 128; i++) o[i] += z[i]; return VEC.unit(o); }, all = mean(Z); let C;
+    if (Z.length <= 6) C = Z.map(z => ({ z, n: 1 }));
+    else { const k = Math.min(10, 1 + Math.round(Math.sqrt(Z.length / 2))), P = [Z.reduce((a, z) => VEC.dot(z, all) > VEC.dot(a, all) ? z : a)]; while (P.length < k) P.push(Z.reduce((a, z) => { const d = Math.max(...P.map(p => VEC.dot(p, z))); return d < a[0] ? [d, z] : a; }, [9, Z[0]])[1]);
+      let G; for (let r = 0; r < 8; r++) { G = P.map(() => []); for (const z of Z) { let b = 0, v = -9; P.forEach((p, i) => { const d = VEC.dot(p, z); if (d > v) { v = d; b = i; } }); G[b].push(z); } G.forEach((g, i) => { if (g.length) P[i] = mean(g); }); }
+      C = P.map((z, i) => ({ z, n: G[i].length })).filter(c => c.n >= Math.max(1, Z.length * .03)); }
+    const mix = Z.length > 6 ? .55 : .7; if (C.length > 1) C = C.map(c => ({ z: VEC.unit(c.z.map((v, i) => v * mix + all[i] * (1 - mix))), n: c.n })); return C; },
+  // the feed, best first; the groups inside the group take turns, bigger ones more often
+  rank() { const P = [...VEC.pool].filter(([k]) => POOL.by.has(k)), place = this.C.length > 1 ? 30 : 45;
+    for (const c of this.C) { const S = P.map(([k, z]) => [VEC.dot(z, c.z), k]).sort((a, b) => b[0] - a[0]); c.bar = Math.min(this.items.length > 6 ? .6 : .46, Math.max(.34, S.length > place ? S[place][0] : .34)); c.L = S.filter((x, i) => x[0] >= c.bar || (i < 5 && x[0] > .28)).map(x => x[1]); c.i = 0; }
+    const used = new Set(); for (;;) { const c = this.C.filter(c => c.i < c.L.length).sort((a, b) => (a.i + 1) / a.n - (b.i + 1) / b.n)[0]; if (!c) break; const k = c.L[c.i++]; if (!used.has(k)) { used.add(k); this.q.push(k); } } },
+  fits(z, live) { let best = -9, near = -9; for (const c of this.C) { const d = VEC.dot(z, c.z); near = Math.max(near, d); best = Math.max(best, d - c.bar); } for (const n of this.no) { const d = VEC.dot(z, n); if (d > .4 && d > near) return -9; } return best - (live ? .04 : 0) + this.slack; },
+  hide(it) { const z = it.z || VEC.pool.get(it.id); if (z) this.no.push(z); },   // × while looking for more: nothing closer to that one either
+  put(k, q, o, w) { if (!q) return; const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = this.src.get(id); if (s) s.w += w; else this.src.set(id, { k, q, o, w, n: 0, p: 0 }); },
+  from(it, w = 1) { const any = { anywhere: true };
+    if (it.src === "Tumblr" || it.blog) for (const b of new Set([it.root || (it.src === "Tumblr" ? String(it.credit || "").replace(".tumblr.com", "") : ""), it.src === "Tumblr" ? it.sub : "", it.blog])) if (/^[a-z0-9-]+$/i.test(b || "")) this.put("tumblr", b, any, w);
+    if (it.arenaId) this.ask.push(it.arenaId); if (it.src === "Flickr" && it.ov && it.sub) this.put("flickr", "@" + it.sub, undefined, w);
+    if (it.src === "Wellcome") this.put("wellcomeLike", (/[?&]id=(\w+)/.exec(it.page) || [])[1], undefined, w * 2); if (it.src === "Internet Archive") this.put("archiveItem", (/details\/([^/?#]+)/.exec(it.page) || [])[1], undefined, w); },
+  sources() { this.ask = []; for (const it of shuffle([...this.items]).slice(0, 120)) this.from(it); this.q.slice(0, 30).forEach(k => { const x = POOL.by.get(k); if (x) this.from(x, .5); });   // blogs that already gave look-alikes
+    for (const w of this.words()) { this.put("arena", w, undefined, 1.2); this.put("flickr", w, undefined, .8); this.put("wellcome", w, { anywhere: true }, .4); this.put("archive", w, { anywhere: true }, .4); } },
+  words() {   // what these pictures show, as search words
+    const W = new Map(), I = new Set(this.items.map(it => LOOK.at.get(it.fp)).filter(i => i !== undefined)); if (LOOK.words && I.size) for (const w in LOOK.words) { let s = 0; LOOK.words[w].forEach((i, r) => { if (I.has(i)) s += 1 - r / 60; }); if (s > 0) W.set(w, s * (w.length > 3 ? 1 : .5)); }
+    const out = this.name && !/^\d|board|unsorted/i.test(this.name) ? this.name.toLowerCase().replace(/[“”"·]/g, " ").split(/ & | and |,/).map(x => x.trim()).filter(Boolean).slice(0, 2) : []; for (const [w] of [...W].sort((a, b) => b[1] - a[1]).slice(0, 7)) if (!out.includes(w)) out.push(w);
+    if (!W.size) for (const it of this.items.slice(0, 5)) for (const t of (it.tags || []).slice(0, 3)) { const k = String(t).toLowerCase(); if (!junkTag(k) && !out.includes(k)) out.push(k); } return out.slice(0, 9); },
+  next() { const out = []; while (this.q.length && out.length < 14) { const k = this.q.shift(), x = POOL.by.get(k), z = VEC.pool.get(k); if (x && (!z || !this.no.length || this.fits(z) > -1)) out.push(POOL.norm(x)); } return out; },
+  async plan() { await this.ready; const P = [["like", "x"]]; this.n++; if (EYE.state === "off" || !this.C.length || EYE.busy > 110) return P;
+    if (this.ask.length) await Promise.race([Promise.all(this.ask.splice(0, 3).map(id => boardsOf(id).then(B => { for (const b of B) if (b.open && b.length > 5 && b.length < 4000) { AR.len[b.slug] = b.length; this.put("board", b.slug, { anywhere: true }, b.length < 600 ? 1 : .6); } }).catch(() => {}))), sleep(3500)]);
+    const S = [...this.src.values()].filter(s => !s.on && !(s.n >= 40 && s.p / s.n < .04)), val = s => s.w * (s.p + .6) / (s.n + 6) * (.4 + Math.random()); for (const s of S.sort((a, b) => val(b) - val(a)).slice(0, 6)) { s.on = 1; setTimeout(() => { s.on = 0; }, 9000); P.push([s.k, s.q, s.o]); } return P; },
+  async check(L, k, q, o, my) { const s = this.src.get(k + "|" + q + (o && o.tag ? "#" + o.tag : "")) || {}; L = shuffle(L.filter(it => { const u = key(it.img); return !seenNow.has(u) && !known.has(u) && !hidden.has(u) && !this.seen(u); })).slice(0, 30); if (!L.length) { s.n = (s.n || 0) + 8; return; }
+    await EYE.look(L.map(it => it.thumb || it.img), (i, z) => { if (my !== runId || mode !== "like") return; s.on = 0; if (!z) return; this.tested++; s.n++; if (++this.dry > 90 && !this.q.length && this.slack < .07) { this.slack += .01; this.dry = 0; }   // nothing for a long while: a little less strict
+      if (this.fits(z, true) < 0) return; this.dry = 0; s.p++; this.passed++; const it = L[i]; it.z = z; if (add([it])) { loadMore.dry = 0; $("status").textContent = say(); } if (this.fits(z, true) > .05) this.from(it, .5); }); },
+  seen(u) { const S = this.src.seen || (this.src.seen = new Set()); if (S.has(u)) return true; S.add(u); return false; } };
 S.wellcomeLike = { label: "Wellcome", async fetch(id, p) { if (p > 1 || !id) return []; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images/${id}?include=withSimilarFeatures`)).json(); return (j.withSimilarFeatures || []).map(x => S.wellcome.item(x, "")); } };
 S.archiveItem = { label: "Internet Archive", fetch: (id, p) => p > 1 || !id ? [] : S.archive.files(id, "", "", "", 40) };
 
@@ -316,7 +358,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798164001";
+const BUILD = "1798194001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -400,7 +442,7 @@ function card(it) {
   im.onload = () => { if (im.src !== BLANK && d._sl) { d._sl = 0; ORD.soon(); } if (im.src !== BLANK && im.src.slice(0, 5) !== "data:" && !d._ar) { d._ar = im.naturalWidth / im.naturalHeight; im.style.aspectRatio = d._ar; } };
   im.onerror = () => { if (d._still !== BLANK && im.src !== it.img) { d._still = im.src = it.img; } else { ORD.near.delete(d); GP.vis.delete(d); GP.on.delete(d); ORD.soon(); gifIO.unobserve(d); farIO.unobserve(d); d.remove(); } };
   const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
-  x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); vidDrop(d); d.remove(); ORD.soon(); };
+  x.onclick = e => { e.stopPropagation(); TW.rate(it, -1); if (mode === "like") LIKE.hide(it); hidden.add(key(it.img)); LS.set("hidden", [...hidden]); vidDrop(d); d.remove(); ORD.soon(); };
   const s = document.createElement("div"); s.className = "s"; const W = who(it), cl = creditLine(W); s.textContent = (cl.includes(it.src) ? "" : it.src + " · ") + cl;
   const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this"); m.onclick = e => { e.stopPropagation(); LIKE.start(it); };
   d.append(im, x, m, s);
@@ -460,16 +502,16 @@ async function loadMoreInner(my) {
   if (gifOnly) plan = plan.filter(([k]) => /^(pool|arena|board|tumblr|like|archive|archiveItem)$/.test(k));
   plan = plan.filter(([k, q]) => !exhausted[k + "|" + q] && !((rest[S[k].label] || 0) > Date.now())); let got = 0; const bad = new Set();
   const jobs = plan.map(async ([k, q, o]) => { const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = S[k]; s.page = s.page || {}; const p = (o && o.page) || (s.page[id] = (s.page[id] || 0) + 1);
-    try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif);
+    try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif); if (mode === "like" && k !== "like") { LIKE.check(L, k, q, o, my); return; }
       if (k !== "pool" && k !== "like" && mode !== "search") L = shuffle(L).slice(0, mode === "foryou" && k === "tumblr" ? 4 : mode === "surprise" ? 6 : 12); if (mode === "search") learnTags(L.filter(x => x.src === "Flickr")); got += add(L); $("status").textContent = say(); }
     catch (e) { bad.add(s.label); rest[s.label] = Date.now() + (s.label === "Tumblr" ? 4000 : 15000); } });
   await Promise.race([Promise.all(jobs), sleep(7000)]); if (my !== runId) return;
   const over = mode === "search" && !plan.length; $("more").textContent = over ? "that's everything for these words" : "loading more…";
   $("status").textContent = say() + (bad.size && !seenNow.size ? " · " + [...bad].join(", ") + " not answering, trying again" : "");
-  if (!over && !got) { loadMore.dry = (loadMore.dry || 0) + 1; if (loadMore.dry < 40) setTimeout(() => my === runId && loadMore(), Math.min(8000, 600 * loadMore.dry)); else $("more").textContent = navigator.onLine ? "nothing new right now, scroll to try again" : "you're offline"; } else loadMore.dry = 0;
+  if (!over && !got) { loadMore.dry = (loadMore.dry || 0) + 1; if (LIKE.full()) return; if (loadMore.dry < 40) setTimeout(() => my === runId && loadMore(), Math.min(8000, 600 * loadMore.dry)); else $("more").textContent = navigator.onLine ? "nothing new right now, scroll to try again" : "you're offline"; } else loadMore.dry = 0;
   if (document.body.offsetHeight < innerHeight * 2.5 && got) setTimeout(() => my === runId && loadMore(), 400);
 }
-const say = () => ({ foryou: "for you", surprise: "surprise", like: "more like the one you tapped", search: currentQueries().join(", ") })[mode] + ` · ${seenNow.size} images`;
+const say = () => ({ foryou: "for you", surprise: "surprise", like: LIKE.items.length > 1 ? `more like ${LIKE.name || "your group"} (${LIKE.items.length})` : "more like the one you tapped", search: currentQueries().join(", ") })[mode] + ` · ${seenNow.size} images`;
 function restart() { runId++; exhausted = {}; SRCH.n = {}; loadMore.dry = 0; for (const s of Object.values(S)) s.page = {}; for (const b of Object.values(AR.buf)) { b.page = 0; b.end = false; b.items = []; b.mir = false; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = []; resetWall(); scrollTo(0, 0); renderChips(); loadMore(); }
 function setMode(m) { mode = m; $("fy").classList.toggle("on", m === "foryou"); $("sur").classList.toggle("on", m === "surprise"); if (m !== "search") { $("q").value = ""; if (m !== "like") LS.set("mode", m); } $("q").placeholder = "search everything"; restart(); }
 function search() { if (!currentQueries().length) return; LS.set("lastQ", $("q").value); $("q").blur(); setMode("search"); }
@@ -716,7 +758,7 @@ function libRefresh(say = () => {}) {   // one at a time; resolves true when the
     const fps = await Promise.all(out.map(e => fpOf(e.img)));
     out.forEach((e, i) => { e.fp = fps[i]; const r = C[fps[i]] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; });
     out.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
-    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now(); LOOK.load(root).catch(() => {});
+    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now(); LOOK.load(root).catch(() => {}); VEC.fresh(sha("like.bin")).catch(() => {});
     if (changed) { LB.next = { lib: out, waiting, sig }; if (!failed) { await LIBC.set("files", F); await LIBC.set("list", { lib: out.map(slim), waiting, sig }); } }
     return changed;
   })().finally(() => { LB.busy = null; });
@@ -740,7 +782,7 @@ async function openLib() {
 setTimeout(() => { if (LS.get("tok", "")) libRefresh().catch(() => {}); }, 3500);   // got ready while you scroll the wall
 const fpOf = async u => [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(u.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 const refOf = e => e.folder + "/" + e.file;
-function libCount() { const n = LB.sel.length; $("lbar").hidden = !n && !LB.making; $("lcount").textContent = n ? `${n} picked` : "tap the images you want"; $("lnot").hidden = !(n && LV.open && LV.view !== "Colour"); $("lboard").style.opacity = n ? 1 : .4; LS.set("libSel", LB.sel); }
+function libCount() { const n = LB.sel.length; $("lbar").hidden = !n && !LB.making; $("lcount").textContent = n ? `${n} picked` : "tap the images you want"; $("lnot").hidden = !(n && LV.open && LV.view !== "Colour" && LV.open !== "Unsorted"); $("lmore").hidden = !n; $("llike").hidden = !(!n && LB.n > 1 && LV.view !== "Boards" && LV.view !== "Map" && (LV.open || LV.col || $("lq").value.trim())); $("lboard").style.opacity = n ? 1 : .4; LS.set("libSel", LB.sel); }
 function libInfo() {
   const q = $("lq").value.trim(), more = LB.next ? LB.next.lib.length - LB.lib.length : 0;
   $("linfo").textContent = `${LV.open ? LV.open + " · " : ""}${LB.n} ${LB.n === 1 ? "image" : "images"}${LV.col ? " · " + LV.col : ""}${q ? ` for “${q}”` : ""}${!LV.open && LV.view === "Newest" && LB.waiting ? ` · ${LB.waiting} not in Drive yet` : ""}${LB.next ? ` · ${more > 0 ? more + " new" : "updated"}: tap here` : ""}`;
@@ -764,11 +806,13 @@ const LOOK = { d: null, words: null, sha: "", at: new Map(), fix: LS.get("lookFi
     for (const w of W) { const L = LOOK.words[w] || LOOK.words[w.replace(/s$/, "")] || LOOK.words[w + "s"] || LOOK.words[w.length > 2 && Object.keys(LOOK.words).find(x => x.startsWith(w))] || []; const f = LOOK.named().filter(x => x.n.toLowerCase().split(/[^a-z0-9]+/).some(p => p === w || p === w + "s" || p + "s" === w)).flatMap(x => x.L.slice(0, 120));
       if (L.length || f.length) used++; const got = new Map(); L.forEach((i, r) => got.set(i, 1 + (40 - r) / 40)); f.forEach((i, r) => got.set(i, Math.max(got.get(i) || 0, 1 + (120 - r) / 240))); for (const [i, p] of got) { const o = pts.get(i) || [0, 0]; pts.set(i, [o[0] + 1, o[1] + p]); } }
     return [...pts].filter(x => used < 2 || x[1][0] >= Math.min(2, used) || pts.size < 12).sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]).map(x => x[0]); },
+  unsorted(v) { const S = new Set(LOOK.folders(v).flatMap(g => g.S.flatMap(x => x.L))); return LB.lib.filter(e => !S.has(LOOK.at.get(e.fp))); },   // new ones, and ones that fit nowhere clearly
   named() { return ["Theme", "Content", "Vibe"].flatMap(v => LOOK.folders(v).flatMap(g => g.S.map(x => ({ ...x, v })))); } };
 const LV = { view: LS.get("libView", "Theme"), open: null, col: "" }, DOT = { red: "#e5202a", orange: "#ff8a1f", yellow: "#ffd91f", green: "#22b14c", blue: "#1f6bff", purple: "#8a3ff0", pink: "#ff5fb0", brown: "#80502d", black: "#000", white: "#fff", grey: "#888", mixed: "conic-gradient(red,#fd0,#0c4,#08f,#90f,#f08,red)" };
 function libPool(all) {   // the pictures in front of you: view + open folder + colour + search. `all` ignores the folder
   const q = $("lq").value.trim(), m = LOOK.d ? LOOK.by() : []; let L;
-  if (LV.open && !all && LOOK.d) { const f = LOOK.folders(LV.view).flatMap(g => g.S).find(x => x.n === LV.open); L = (f ? f.L : []).map(i => m[i]).filter(Boolean); if (LV.view === "Colour") L.sort((a, b) => String(b.added || "").localeCompare(String(a.added || ""))); }
+  if (LV.open === "Unsorted" && !all && LOOK.d) L = LOOK.unsorted(LV.view);
+  else if (LV.open && !all && LOOK.d) { const f = LOOK.folders(LV.view).flatMap(g => g.S).find(x => x.n === LV.open); L = (f ? f.L : []).map(i => m[i]).filter(Boolean); if (LV.view === "Colour") L.sort((a, b) => String(b.added || "").localeCompare(String(a.added || ""))); }
   else L = LB.lib;
   if (LV.col && LOOK.d) { const c = new Set((LOOK.d.colour.find(x => x[0] === LV.col) || [, []])[1]); L = L.filter(e => c.has(LOOK.at.get(e.fp))); }
   if (q) { const S = new Set(L), seen = LOOK.find(q).map(i => m[i]).filter(e => e && S.has(e)), h = new Set(seen); L.forEach(libText); L = seen.concat(L.filter(e => !h.has(e) && matches(q, e))); }
@@ -787,7 +831,8 @@ function renderLib() {
   if (v === "Map" && !LV.open) return libMap();
   if (grid) { LB.list = libPool(); LB.n = LB.list.length; LB.i = 0; libInfo(); libBuild(); return libCount(); }
   const P = new Set(libPool(true)), m = LOOK.by(), C = $("lcov"), q = $("lq").value.trim(), T = (C.clientWidth - 26) / (innerWidth >= 700 ? 4 : 2) / 2; LB.n = P.size; libInfo(); libCount(); let any = 0;
-  for (const g of LOOK.folders(v)) { const box = document.createElement("section"), S = g.S.map(x => ({ n: x.n, E: x.L.map(i => m[i]).filter(e => e && P.has(e)) })).filter(x => x.E.length); if (!S.length) continue; any = 1;
+  const E = LOOK.unsorted(v).filter(e => P.has(e)), nw = E.filter(e => !LOOK.at.has(e.fp)).length, un = E.length ? coverOf("Unsorted", E, E.length + (E.length === 1 ? " image" : " images") + (nw ? ` · ${nw} new` : ""), () => { LV.open = "Unsorted"; renderLib(); }) : null; if (un) { any = 1; const box = document.createElement("section"); box.append(un); C.append(box); }
+  for (const g of LOOK.folders(v)) { const box = !g.g && un ? un.parentNode : document.createElement("section"), S = g.S.map(x => ({ n: x.n, E: x.L.map(i => m[i]).filter(e => e && P.has(e)) })).filter(x => x.E.length); if (!S.length) continue; any = 1;
     if (g.g) { const h = document.createElement("h2"); h.textContent = g.g; C.append(h); } if (q) S.sort((a, b) => b.E.length - a.E.length);
     for (const x of S) box.append(coverOf(x.n, x.E, x.E.length + (x.E.length === 1 ? " image" : " images"), () => { LV.open = x.n; renderLib(); })); C.append(box); }
   if (!any) { const p = document.createElement("p"); p.textContent = "Nothing matches. Try another word or colour."; C.append(p); }
@@ -852,6 +897,10 @@ function libPick(e) { const r = refOf(e), i = LB.sel.indexOf(r); if (i < 0) { to
 function renderNums() { $("lgrid").querySelectorAll("div").forEach(d => { const n = LB.sel.indexOf(d._r); d.classList.toggle("on", n >= 0); if (n >= 0) d.dataset.n = n + 1; }); }
 $("libBtn").onclick = openLib; $("lclose").onclick = () => { $("libv").classList.remove("on"); ORD.soon(); };
 $("lclear").onclick = () => { LB.sel = []; LB.making = false; renderNums(); libCount(); if (LB.map) LB.map.go(); };
+// more like a whole group: what you picked, the open folder / search, or a board
+function likeGroup(L, name) { if (!L.length) return; if ($("libv").classList.contains("on")) { LB.top = $("lgrid").scrollTop; $("libv").classList.remove("on"); } toast(`finding more like ${L.length === 1 ? "it" : `these ${L.length}`}…`); LIKE.group(L, name); }
+$("lmore").onclick = () => { const by = new Map(LB.lib.map(e => [refOf(e), e])), L = LB.sel.map(r => by.get(r)).filter(Boolean); likeGroup(L, ""); };
+$("llike").onclick = () => likeGroup(libPool(), [LV.open, LV.col, $("lq").value.trim() && `“${$("lq").value.trim()}”`].filter(Boolean).join(" · "));
 $("lcopy").onclick = async () => {
   if (!LB.sel.length) { toast("pick some images first"); return; }
   const text = "refs from my wall library:\n" + LB.sel.join("\n");
@@ -892,6 +941,7 @@ $("btitle").onclick = () => { const b = BD.cur; if (!BD.all.includes(b)) return;
 $("bdel").onclick = () => { const b = BD.cur; if (!confirm(`Delete “${b.name}”? The images stay in your library.`)) return; BD.all = BD.all.filter(x => x !== b); LS.set("boardsGone", [...LS.get("boardsGone", []), b.id].slice(-300)); BD.save(); boardClose(); };
 function boardClose() { if (BD.z) { BD.z.stop(); BD.z = null; } BD.cur = null; $("board").hidden = true; if (LV.view === "Boards") renderLib(); }
 $("bclose").onclick = boardClose;
+$("blike").onclick = () => { const b = BD.cur, L = b.items, n = BD.all.includes(b) ? b.name : "this board"; boardClose(); likeGroup(L, n); };
 $("bpng").onclick = async () => {   // full-size pictures, one by one, drawn on one big page
   const b = BD.cur, B = $("bpng"); if (BD.png) return; BD.png = 1; const old = B.textContent, l0 = boardLay(b), S0 = 300, k = Math.min(1500 / S0, 11000 / Math.max(l0.W, l0.H), Math.sqrt(48e6 / (l0.W * l0.H))); let done = 0, bad = 0;
   try { const c = document.createElement("canvas"); c.width = Math.round(l0.W * k); c.height = Math.round(l0.H * k); const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = "high"; const Q = [...l0.O], tick = () => { B.textContent = `${done} of ${l0.O.length}`; }; tick();

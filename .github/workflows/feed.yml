@@ -24,7 +24,7 @@ jobs:
       - name: Publish
         run: |
           git config user.name SYMBIOZE; git config user.email symbioze@users.noreply.github.com
-          git add -A feed/pool feed/live.json feed/lib-sim.json && git commit -qm "feed: overnight images" && for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done || echo "nothing new"
+          git add -A feed/pool feed/live.json feed/vec.bin && git commit -qm "feed: overnight images" && for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done || echo "nothing new"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: feed-look, path: out, retention-days: 7 }
