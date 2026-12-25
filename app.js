@@ -316,7 +316,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798131001";
+const BUILD = "1798164001";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -696,7 +696,7 @@ const LB = { lib: null, sel: LS.get("libSel", []) };
 const LIBC = { async get(k) { try { const r = await (await caches.open("lib1")).match("/__lib/" + k); return r ? await r.json() : null; } catch (e) { return null; } },
   async set(k, v) { try { await (await caches.open("lib1")).put("/__lib/" + k, new Response(JSON.stringify(v))); } catch (e) {} } };
 const rows = t => t.split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(e => e && e.img && e.file);
-const KEEP = ["img", "thumb", "ov", "page", "src", "credit", "credit_was", "artist", "license", "posted", "caption", "title", "desc", "tags", "keywords", "added", "folder", "file", "waiting"];
+const KEEP = ["img", "thumb", "ov", "page", "src", "credit", "credit_was", "artist", "license", "posted", "caption", "title", "desc", "tags", "keywords", "added", "folder", "file", "waiting", "fp"];
 const slim = e => { const o = {}; for (const k of KEEP) if (e[k] !== undefined && e[k] !== "") o[k] = e[k]; return o; };
 const libText = e => e._t || (e._t = " " + [e.artist, e.posted, e.caption, e.keywords, (e.tags || []).join(" "), e.title, e.desc, e.folder].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ");
 function libRefresh(say = () => {}) {   // one at a time; resolves true when the list changed
@@ -714,9 +714,9 @@ function libRefresh(say = () => {}) {   // one at a time; resolves true when the
     for (const e of F["library.jsonl"]) { const k = e.folder + "/" + e.file; if (!have.has(k)) { have.add(k); have.add(key(e.img)); out.push({ ...e }); } }
     for (const e of Object.values(F.inbox).flat()) if (!have.has(key(e.img))) { have.add(key(e.img)); out.push({ ...e, folder: "waiting", file: e.img, waiting: true }); waiting++; }
     const fps = await Promise.all(out.map(e => fpOf(e.img)));
-    out.forEach((e, i) => { const r = C[fps[i]] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; });
+    out.forEach((e, i) => { e.fp = fps[i]; const r = C[fps[i]] || {}; e.artist = r.artist || e.artist || ""; e.license = r.license || e.license || ""; e.posted = r.posted || e.posted || e.found_on || hostOf(e.page) || e.src; e.caption = r.caption || e.caption || ""; });
     out.sort((a, c) => String(c.added || "").localeCompare(String(a.added || "")));
-    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now();
+    const sig = [out.length, waiting, F.sha["library.jsonl"], F.sha["credits.json"], failed].join("|"), changed = !LB.lib || LB.sig !== sig; LB.at = Date.now(); LOOK.load(root).catch(() => {});
     if (changed) { LB.next = { lib: out, waiting, sig }; if (!failed) { await LIBC.set("files", F); await LIBC.set("list", { lib: out.map(slim), waiting, sig }); } }
     return changed;
   })().finally(() => { LB.busy = null; });
@@ -731,33 +731,106 @@ async function openLib() {
   $("libv").classList.add("on"); ORD.soon();
   if (LB.lib && LB.top !== undefined) { $("lgrid").scrollTop = LB.top; LB.top = undefined; return; }   // back from "more like this": same place
   if (!LB.lib) { $("linfo").textContent = "loading your library…"; const c = await LIBC.get("list"); if (!LB.lib && LB.next) libUse(LB.next); if (c && c.lib && !LB.lib) libUse(c); }
-  if (LB.lib) { if (LB.next) libUse(LB.next); renderLib(); if (Date.now() - (LB.at || 0) < 60000 && LB.nq === queue.length) return; }
+  await LOOK.cached(); if (LB.lib) { if (LB.next) libUse(LB.next); renderLib(); if (Date.now() - (LB.at || 0) < 60000 && LB.nq === queue.length) return; }
   const first = !LB.lib;
   try { const ch = await libRefresh((n, t) => { if (!LB.lib) $("linfo").textContent = `loading your library… ${n} of ${t}`; });
-    if ((ch || first) && LB.next) { if (first || $("lgrid").scrollTop < 60) { const s = $("lgrid").scrollTop; libUse(LB.next); renderLib(); $("lgrid").scrollTop = s; } else libInfo(); } }   // never moves the page under your finger
+    if ((ch || first) && LB.next) { if (first || (LV.view === "Newest" && $("lgrid").scrollTop < 60)) { libUse(LB.next); renderLib(); } else libInfo(); } }   // never moves the page under your finger
   catch (e) { if (!LB.lib) $("linfo").textContent = "couldn't load: " + e.message; }
 }
 setTimeout(() => { if (LS.get("tok", "")) libRefresh().catch(() => {}); }, 3500);   // got ready while you scroll the wall
 const fpOf = async u => [...new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(u.split("?")[0])))].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 const refOf = e => e.folder + "/" + e.file;
-function libCount() { $("lcount").textContent = LB.sel.length ? `${LB.sel.length} picked` : "tap images to pick them"; LS.set("libSel", LB.sel); }
+function libCount() { const n = LB.sel.length; $("lbar").hidden = !n && !LB.making; $("lcount").textContent = n ? `${n} picked` : "tap the images you want"; $("lnot").hidden = !(n && LV.open && LV.view !== "Colour"); $("lboard").style.opacity = n ? 1 : .4; LS.set("libSel", LB.sel); }
 function libInfo() {
   const q = $("lq").value.trim(), more = LB.next ? LB.next.lib.length - LB.lib.length : 0;
-  $("linfo").textContent = `${LB.n} of ${LB.lib.length} images${q ? ` for “${q}”` : ""} · newest first${LB.waiting ? ` · ${LB.waiting} waiting for the laptop to save them to Drive` : ""}${LB.next ? ` · ${more > 0 ? more + " new" : "updated"}: tap here` : ""}`;
-  $("linfo").onclick = LB.next ? () => { libUse(LB.next); renderLib(); $("lgrid").scrollTop = 0; } : null;
+  $("linfo").textContent = `${LV.open ? LV.open + " · " : ""}${LB.n} ${LB.n === 1 ? "image" : "images"}${LV.col ? " · " + LV.col : ""}${q ? ` for “${q}”` : ""}${!LV.open && LV.view === "Newest" && LB.waiting ? ` · ${LB.waiting} not in Drive yet` : ""}${LB.next ? ` · ${more > 0 ? more + " new" : "updated"}: tap here` : ""}`;
+  $("linfo").onclick = LB.next ? () => { libUse(LB.next); renderLib(); } : null;
+}
+// ---------- how the library is organised (24-25 Dec 2026) ----------
+// Every picture was looked at on its own (clip-fetch pipeline/look): what is in it, its theme, its vibe, its colours, look-alikes, search words.
+// One picture can be in several folders. In a folder the best matches come first. "not here" takes a picture out of a folder for good.
+const LOOK = { d: null, words: null, sha: "", at: new Map(), fix: LS.get("lookFix", {}),
+  async load(root) { const sh = n => (root.find(f => f.name === n) || {}).sha || "", want = sh("look.json") + sh("words.json"); if (!want || want === LOOK.sha) return;
+    const [d, w] = await Promise.all([ghRaw("phone-picks/look.json"), ghRaw("phone-picks/words.json")]); LOOK.use({ sha: want, d: JSON.parse(d), w: JSON.parse(w) }); await LIBC.set("look", { sha: want, d: LOOK.d, w: LOOK.words });
+    if ($("libv").classList.contains("on") && LV.view !== "Newest" && LB.lib) renderLib(); },
+  use(x) { LOOK.d = x.d; LOOK.words = x.w; LOOK.sha = x.sha; LOOK.at = new Map(x.d.ids.map((k, i) => [k, i])); LB.byI = null; },
+  async cached() { if (!LOOK.d) { const c = await LIBC.get("look"); if (c && c.d && !LOOK.d) LOOK.use(c); } },
+  by() { if (LB.byI && LB.byI.lib === LB.lib) return LB.byI.m; const m = []; for (const e of LB.lib) { const i = LOOK.at.get(e.fp); if (i !== undefined && !m[i]) m[i] = e; } LB.byI = { lib: LB.lib, m }; return m; },
+  folders(v) { if (!LOOK.d) return []; const F = (n, L) => ({ n, L: L.filter(i => !(LOOK.fix[n] || []).includes(LOOK.d.ids[i])) });
+    if (v === "Content") return LOOK.d.content.map(([g, S]) => ({ g, S: S.map(x => F(...x)) }));
+    return [{ g: "", S: (v === "Theme" ? LOOK.d.theme : v === "Vibe" ? LOOK.d.vibe : LOOK.d.colour).map(x => F(...x)) }]; },
+  find(q) {   // what the pictures show: each word gives its best matches; a folder's name counts too
+    if (!LOOK.words) return []; const W = q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2), pts = new Map(); let used = 0;
+    for (const w of W) { const L = LOOK.words[w] || LOOK.words[w.replace(/s$/, "")] || LOOK.words[w + "s"] || LOOK.words[w.length > 2 && Object.keys(LOOK.words).find(x => x.startsWith(w))] || []; const f = LOOK.named().filter(x => x.n.toLowerCase().split(/[^a-z0-9]+/).some(p => p === w || p === w + "s" || p + "s" === w)).flatMap(x => x.L.slice(0, 120));
+      if (L.length || f.length) used++; const got = new Map(); L.forEach((i, r) => got.set(i, 1 + (40 - r) / 40)); f.forEach((i, r) => got.set(i, Math.max(got.get(i) || 0, 1 + (120 - r) / 240))); for (const [i, p] of got) { const o = pts.get(i) || [0, 0]; pts.set(i, [o[0] + 1, o[1] + p]); } }
+    return [...pts].filter(x => used < 2 || x[1][0] >= Math.min(2, used) || pts.size < 12).sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]).map(x => x[0]); },
+  named() { return ["Theme", "Content", "Vibe"].flatMap(v => LOOK.folders(v).flatMap(g => g.S.map(x => ({ ...x, v })))); } };
+const LV = { view: LS.get("libView", "Theme"), open: null, col: "" }, DOT = { red: "#e5202a", orange: "#ff8a1f", yellow: "#ffd91f", green: "#22b14c", blue: "#1f6bff", purple: "#8a3ff0", pink: "#ff5fb0", brown: "#80502d", black: "#000", white: "#fff", grey: "#888", mixed: "conic-gradient(red,#fd0,#0c4,#08f,#90f,#f08,red)" };
+function libPool(all) {   // the pictures in front of you: view + open folder + colour + search. `all` ignores the folder
+  const q = $("lq").value.trim(), m = LOOK.d ? LOOK.by() : []; let L;
+  if (LV.open && !all && LOOK.d) { const f = LOOK.folders(LV.view).flatMap(g => g.S).find(x => x.n === LV.open); L = (f ? f.L : []).map(i => m[i]).filter(Boolean); if (LV.view === "Colour") L.sort((a, b) => String(b.added || "").localeCompare(String(a.added || ""))); }
+  else L = LB.lib;
+  if (LV.col && LOOK.d) { const c = new Set((LOOK.d.colour.find(x => x[0] === LV.col) || [, []])[1]); L = L.filter(e => c.has(LOOK.at.get(e.fp))); }
+  if (q) { const S = new Set(L), seen = LOOK.find(q).map(i => m[i]).filter(e => e && S.has(e)), h = new Set(seen); L.forEach(libText); L = seen.concat(L.filter(e => !h.has(e) && matches(q, e))); }
+  if (LB.un && LV.view === "Newest") L = L.filter(e => !e.artist); return L;
+}
+function libHead() {
+  const T = $("ltabs"); T.innerHTML = ""; for (const v of ["Newest", "Theme", "Content", "Vibe", "Colour", "Map", "Boards"]) { const b = document.createElement("button"); b.textContent = v; b.className = v === LV.view ? "go" : ""; b.onclick = () => { LV.view = v; LV.open = null; LS.set("libView", v); renderLib(); }; T.append(b); if (v === LV.view) setTimeout(() => { const x = b.offsetLeft - (T.clientWidth - b.offsetWidth) / 2; T.scrollLeft = x; }); }
+  const D = $("ldots"); D.hidden = LV.view === "Boards" || (LV.view === "Colour" && !LV.open); const sx = D.scrollLeft; D.innerHTML = ""; for (const k in DOT) { const b = document.createElement("button"); b.style.background = DOT[k]; b.className = LV.col === k ? "on" : ""; b.setAttribute("aria-label", k); b.onclick = () => { LV.col = LV.col === k ? "" : k; renderLib(); }; D.append(b); } D.scrollLeft = sx;
+  const u = $("lun"); u.hidden = !(LV.open || LV.view === "Newest"); if (LV.open) { u.textContent = "‹ back"; u.className = ""; u.onclick = () => { LV.open = null; renderLib(); }; } else { u.className = "y"; u.textContent = LB.un ? "show all" : "no artist"; u.onclick = () => { LB.un = !LB.un; renderLib(); }; }
+}
+function libClear() { const g = $("lgrid"); g.querySelectorAll(":scope > div").forEach(d => { libIO.unobserve(d); gifIO.unobserve(d); GP.vis.delete(d); GP.on.delete(d); vidDrop(d); }); libMore.disconnect(); g.innerHTML = ""; g.scrollTop = 0; const c = $("lcov"); c.querySelectorAll("span").forEach(d => covIO.unobserve(d)); c.innerHTML = ""; if (LB.map) { LB.map.stop(); LB.map = null; } }
+function renderLib() {
+  if (!LB.lib) return; libHead(); libClear(); const v = LV.view, grid = v === "Newest" || !!LV.open; $("lgrid").hidden = !grid; $("lcov").hidden = grid || v === "Map"; $("lmap").hidden = v !== "Map" || grid;
+  if (v !== "Newest" && v !== "Boards" && !LOOK.d) { $("linfo").textContent = "sorting is loading…"; LOOK.cached().then(() => LOOK.d ? renderLib() : libRefresh().catch(() => {})); return; }
+  if (v === "Boards") return boardList();
+  if (v === "Map" && !LV.open) return libMap();
+  if (grid) { LB.list = libPool(); LB.n = LB.list.length; LB.i = 0; libInfo(); libBuild(); return libCount(); }
+  const P = new Set(libPool(true)), m = LOOK.by(), C = $("lcov"), q = $("lq").value.trim(), T = (C.clientWidth - 26) / (innerWidth >= 700 ? 4 : 2) / 2; LB.n = P.size; libInfo(); libCount(); let any = 0;
+  for (const g of LOOK.folders(v)) { const box = document.createElement("section"), S = g.S.map(x => ({ n: x.n, E: x.L.map(i => m[i]).filter(e => e && P.has(e)) })).filter(x => x.E.length); if (!S.length) continue; any = 1;
+    if (g.g) { const h = document.createElement("h2"); h.textContent = g.g; C.append(h); } if (q) S.sort((a, b) => b.E.length - a.E.length);
+    for (const x of S) box.append(coverOf(x.n, x.E, x.E.length + (x.E.length === 1 ? " image" : " images"), () => { LV.open = x.n; renderLib(); })); C.append(box); }
+  if (!any) { const p = document.createElement("p"); p.textContent = "Nothing matches. Try another word or colour."; C.append(p); }
+}
+const covIO = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { covIO.unobserve(e.target); const d = e.target, it = d._e; const put = u => { d.style.backgroundImage = `url("${u}")`; }; if (d._ff) FF.get(d._ff).then(put).catch(() => {}); else put(stillOf(it)); } }, { root: $("lcov"), rootMargin: "60% 0px" });
+function coverOf(name, E, sub, go) { const b = document.createElement("button"), w = document.createElement("div"); b.className = "cov"; const used = new Set(); for (const e of E) { if (used.size === 4) break; if (used.has(e.img)) continue; used.add(e.img); const s = document.createElement("span"); s._e = e; if (/media\.tumblr/.test(e.img) && isGif(e)) s._ff = tumblrSmall(e); w.append(s); covIO.observe(s); } const t = document.createElement("b"), i = document.createElement("small"); t.textContent = name; i.textContent = sub; b.append(w, t, i); b.onclick = go; return b; }
+const tumblrSmall = e => { const st = stillOf(e); return st !== e.img ? st : /\.gif$/i.test(e.thumb || "") ? e.thumb : e.img; };
+// what you could type: folders and words that match, while you type
+function libHints() { const q = $("lq").value.trim().toLowerCase(), H = $("lhint"); H.innerHTML = ""; if (q.length < 2 || !LOOK.words || LV.view === "Boards") { H.hidden = true; return; } const last = q.split(/\s+/).pop(), out = [];
+  for (const f of LOOK.named()) if (f.L.length && f.n.toLowerCase().includes(last)) out.push([f.n, f.v]); const W = Object.keys(LOOK.words).filter(w => w.startsWith(last) && w !== last).slice(0, 10).map(w => [w, ""]);
+  for (const [n, v] of out.slice(0, 5).concat(W).slice(0, 12)) { const b = document.createElement("button"); b.textContent = v ? n + " folder" : n; if (v) b.className = "f"; b.onclick = () => { if (v) { LV.view = v; LV.open = n; $("lq").value = ""; } else $("lq").value = q.replace(/\S+$/, n); H.hidden = true; $("lq").blur(); renderLib(); }; H.append(b); } H.hidden = !H.children.length; }
+
+// ---------- one surface you can pinch: used by the map and by the boards ----------
+function zoomer(c, W, H, paint, tap, pad = [0, 0], fill = 1) {
+  let k = 1, x = 0, y = 0, moved = 0, q = 0, dead = 0, lastTap = 0; const D = Math.min(devicePixelRatio || 1, 3), P = new Map(), V = {};
+  const cw = () => c.clientWidth, ch = () => c.clientHeight, k0 = () => Math.min(cw() / W, (ch() - pad[0] - pad[1]) / H);
+  const fit = () => { c.width = cw() * D; c.height = ch() * D; k = k0() * fill; x = (cw() - W * k) / 2; y = pad[0] + (ch() - pad[0] - pad[1] - H * k) / 2; go(); };
+  const go = () => { if (!q && !dead) q = requestAnimationFrame(() => { q = 0; const g = c.getContext("2d"); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.setTransform(k * D, 0, 0, k * D, x * D, y * D); g.imageSmoothingQuality = "high"; paint(g, { k, px: k * D, x0: -x / k, y0: -y / k, x1: (cw() - x) / k, y1: (ch() - y) / k }); }); };
+  const at = (px, py, f) => { const n = Math.max(k0() * .7, Math.min(k0() * 60 + 4, k * f)); x = px - (px - x) * n / k; y = py - (py - y) * n / k; k = n; go(); };
+  c.onpointerdown = e => { try { c.setPointerCapture(e.pointerId); } catch (_) {} P.set(e.pointerId, [e.offsetX, e.offsetY]); if (P.size === 1) moved = 0; };
+  c.onpointermove = e => { const o = P.get(e.pointerId); if (!o) return; const n = [e.offsetX, e.offsetY]; if (P.size === 1) { x += n[0] - o[0]; y += n[1] - o[1]; moved += Math.abs(n[0] - o[0]) + Math.abs(n[1] - o[1]); } else { const b = [...P].find(p => p[0] !== e.pointerId)[1]; x += (n[0] - o[0]) / 2; y += (n[1] - o[1]) / 2; moved = 99; at((n[0] + b[0]) / 2, (n[1] + b[1]) / 2, Math.hypot(n[0] - b[0], n[1] - b[1]) / (Math.hypot(o[0] - b[0], o[1] - b[1]) || 1)); } P.set(e.pointerId, n); go(); };
+  c.onpointerup = c.onpointercancel = e => { P.delete(e.pointerId); if (moved < 9 && !P.size && e.type === "pointerup") { const n = Date.now(), px = e.offsetX, py = e.offsetY; if (n - lastTap < 280) { lastTap = 0; clearTimeout(V.t); at(px, py, k > k0() * 2.5 ? k0() * fill / k : 3); if (k <= k0() * fill * 1.02) fit(); } else { lastTap = n; V.t = setTimeout(() => tap((px - x) / k, (py - y) / k, k), 290); } } };
+  c.onwheel = e => { e.preventDefault(); at(e.offsetX, e.offsetY, Math.exp(-e.deltaY * .0015)); };
+  const rz = () => { if (Math.abs(c.width - cw() * D) > 2 && cw()) fit(); }; addEventListener("resize", rz); fit();
+  return Object.assign(V, { go, fit, size(w, h) { W = w; H = h; fit(); }, stop() { dead = 1; clearTimeout(V.t); removeEventListener("resize", rz); c.onpointerdown = c.onpointermove = c.onpointerup = c.onpointercancel = c.onwheel = null; } });
+}
+// pictures for a canvas: asked for by size, the nearest ones kept
+const PIX = { m: new Map(), get(u, done) { let o = PIX.m.get(u); if (!o) { if (PIX.busy > 9) return null; PIX.busy++; const im = new Image(); im.referrerPolicy = "no-referrer"; o = { im, ok: 0 }; PIX.m.set(u, o); const end = () => { PIX.busy--; done(); }; im.onload = () => { o.ok = 1; end(); }; im.onerror = () => { o.bad = 1; end(); }; im.src = u; if (PIX.m.size > 260) for (const k of PIX.m.keys()) { PIX.m.delete(k); if (PIX.m.size <= 220) break; } } else { PIX.m.delete(u); PIX.m.set(u, o); } return o.ok ? o.im : null; }, busy: 0 };
+const cropDraw = (g, im, x, y, w, h) => { const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, r = Math.max(w / iw, h / ih), sw = w / r, sh = h / r; g.drawImage(im, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h); };
+async function libMap() {
+  const c = $("lmap"), d = LOOK.d, m = LOOK.by(), P = new Set(libPool(true)), S = 100, X = d.xy, sh = LB.sheets || (LB.sheets = {}); LB.n = P.size; libInfo(); libCount(); $("linfo").textContent = `${P.size} images · look-alikes sit together · pinch or double tap to zoom`;
+  const x0 = Math.min(...X.map(p => p[0])), y0 = Math.min(...X.map(p => p[1])), W = (Math.max(...X.map(p => p[0])) - x0 + 1) * S, H = (Math.max(...X.map(p => p[1])) - y0 + 1) * S, at = new Map(X.map((p, i) => [(p[0] - x0) + "," + (p[1] - y0), i])), part = P.size < LB.lib.length; const where = []; let base = 0; d.sheets.forEach(([f, n]) => { for (let i = 0; i < n; i++) where[base + i] = [f, i % d.cols * d.cell, Math.floor(i / d.cols) * d.cell]; base += n; });
+  const paint = (g, v) => { const a = Math.max(0, Math.floor(v.x0 / S)), b = Math.min(W / S, Math.ceil(v.x1 / S)), e = Math.max(0, Math.floor(v.y0 / S)), f = Math.min(H / S, Math.ceil(v.y1 / S)), big = v.px * S > 85; const mx = (a + b) / 2, my = (e + f) / 2, want = [];
+    for (let x = a; x < b; x++) for (let y = e; y < f; y++) { const i = at.get(x + "," + y); if (i === undefined || !m[i]) continue; const on = !part || P.has(m[i]); g.globalAlpha = on ? 1 : .1; const w = where[i], s = w && sh[w[0]]; if (s) g.drawImage(s, w[1], w[2], d.cell, d.cell, x * S + 1, y * S + 1, S - 2, S - 2); if (LB.sel.includes(refOf(m[i]))) { g.globalAlpha = 1; g.strokeStyle = "#0f0"; g.lineWidth = 7; g.strokeRect(x * S + 4, y * S + 4, S - 8, S - 8); } if (big && on) want.push([Math.hypot(x - mx, y - my), x, y, m[i]]); }
+    g.globalAlpha = 1; want.sort((p, r) => p[0] - r[0]); for (const [, x, y, it] of want.slice(0, 90)) { const im = PIX.get(/media\.tumblr/.test(it.img) ? tumblrSmall(it) : stillOf(it), () => LB.map && LB.map.go()); if (im) { cropDraw(g, im, x * S + 1, y * S + 1, S - 2, S - 2); if (LB.sel.includes(refOf(it))) { g.strokeStyle = "#0f0"; g.lineWidth = 7; g.strokeRect(x * S + 4, y * S + 4, S - 8, S - 8); } } } };
+  const z = LB.map = zoomer(c, W, H, paint, (x, y, k) => { const i = at.get(Math.floor(x / S) + "," + Math.floor(y / S)); if (i === undefined || !m[i]) return; if (k * S < 34) { toast("zoom in first, then tap to pick"); return; } libPick(m[i]); z.go(); }, [0, 0], 1.7);
+  for (const [f] of d.sheets) { if (LB.map !== z) return; if (sh[f]) continue; try { let b = null; const cc = await caches.open("lib1"), k = "/__lib/" + f, hit = await cc.match(k); if (hit) b = await hit.blob(); else { const r = await gh("contents/phone-picks/look/" + f, { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) continue; b = new Blob([await r.arrayBuffer()], { type: "image/jpeg" }); await cc.put(k, new Response(b)); } sh[f] = await createImageBitmap(b); z.go(); } catch (e) {} }
 }
 // tiles are built as you scroll; a picture starts when its tile is on screen or within a screen and a half, and lets go if you fly past it
 const libIO = new IntersectionObserver(es => { for (const e of es) { const d = e.target, im = d._im;
   if (e.isIntersecting) { if (im.src === BLANK && d._still === BLANK && d._ff && !d._sl) stillStart(d, true); else if (im.src === BLANK && d._still !== BLANK) { const r = d.getBoundingClientRect(); im.fetchPriority = r.top < innerHeight && r.bottom > 0 ? "high" : "low"; im.src = d._still; } }
   else { if (d._ac) stillDrop(d); if (!im.complete) im.src = BLANK; if (d._vid && !GP.on.has(d)) vidDrop(d); } } }, { root: $("lgrid"), rootMargin: "150% 0px" });
 const libMore = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) libBuild(); }, { root: $("lgrid"), rootMargin: "300% 0px" });
-function renderLib() {
-  const q = $("lq").value.trim(); if (q) LB.lib.forEach(libText); const all = q ? LB.lib.filter(e => matches(q, e)) : LB.lib, noName = all.filter(e => !e.artist).length;
-  LB.list = LB.un ? all.filter(e => !e.artist) : all; LB.n = LB.list.length; LB.i = 0; libInfo();
-  const u = $("lun"); u.textContent = LB.un ? "show all" : `${noName} with no confirmed artist`; u.onclick = () => { LB.un = !LB.un; renderLib(); };
-  const g = $("lgrid"); g.querySelectorAll("div").forEach(d => { libIO.unobserve(d); gifIO.unobserve(d); GP.vis.delete(d); GP.on.delete(d); vidDrop(d); }); libMore.disconnect(); g.innerHTML = ""; g.scrollTop = 0;
-  libBuild(); libCount();
-}
 function libBuild() {
   const g = $("lgrid"), f = document.createDocumentFragment(), part = LB.list.slice(LB.i, LB.i + 90); LB.i += part.length; let last;
   for (const e of part) {
@@ -768,23 +841,66 @@ function libBuild() {
     if (tg) { const st = stillOf(e); d._anim = st !== e.img ? st : /\.gif$/i.test(e.thumb || "") ? e.thumb : e.img; d._orig = e.img; d._ff = d._anim; }   // Tumblr GIF: first frame, then its light video copy
     im.onload = () => { if (im.src !== BLANK) d._sl = 0; }; im.onerror = () => { if (im.src !== e.img && !tg) d._still = im.src = e.img; else { GP.vis.delete(d); GP.on.delete(d); d.remove(); } }; d.append(im);
     const c = document.createElement("i"); c.className = e.artist ? "c" : "c no"; c.textContent = e.artist || "? " + e.posted; d.append(c);
-    d.onclick = () => { if (LB.sel.indexOf(r) < 0) toast(creditLine(e)); const i = LB.sel.indexOf(r); if (i >= 0) LB.sel.splice(i, 1); else LB.sel.push(r); renderNums(); libCount(); };
+    d.onclick = () => libPick(e);
     const m = document.createElement("button"); m.className = "m"; m.textContent = "≈"; m.setAttribute("aria-label", "more like this");
     m.onclick = ev => { ev.stopPropagation(); LB.top = g.scrollTop; $("libv").classList.remove("on"); toast("finding more like it…"); LIKE.fromLib(e); }; d.append(m);
     d._r = r; f.appendChild(d); last = d; libIO.observe(d); if (tg) gifIO.observe(d);
   }
   g.appendChild(f); libMore.disconnect(); if (last && LB.i < LB.list.length) libMore.observe(last);
 }
+function libPick(e) { const r = refOf(e), i = LB.sel.indexOf(r); if (i < 0) { toast(creditLine(e)); LB.sel.push(r); } else LB.sel.splice(i, 1); renderNums(); libCount(); }
 function renderNums() { $("lgrid").querySelectorAll("div").forEach(d => { const n = LB.sel.indexOf(d._r); d.classList.toggle("on", n >= 0); if (n >= 0) d.dataset.n = n + 1; }); }
 $("libBtn").onclick = openLib; $("lclose").onclick = () => { $("libv").classList.remove("on"); ORD.soon(); };
-$("lclear").onclick = () => { LB.sel = []; renderNums(); libCount(); };
+$("lclear").onclick = () => { LB.sel = []; LB.making = false; renderNums(); libCount(); if (LB.map) LB.map.go(); };
 $("lcopy").onclick = async () => {
   if (!LB.sel.length) { toast("pick some images first"); return; }
   const text = "refs from my wall library:\n" + LB.sel.join("\n");
   try { await navigator.clipboard.writeText(text); toast(`copied ${LB.sel.length} refs`); }
   catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`copied ${LB.sel.length} refs`); }
 };
-let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => LB.lib && renderLib(), 250); });
+let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => { if (LB.lib) { renderLib(); libHints(); } }, 250); });
+
+// ---------- mood boards: picked or random, one page you can zoom, saved as one big PNG ----------
+const BD = { all: LS.get("boards", []), cur: null, z: null, n: LS.get("rndN", 9), from: "all",
+  slim: e => ({ img: e.img, thumb: e.thumb || "", src: e.src, page: e.page || "", credit: e.credit || "", artist: e.artist || "", license: e.license || "", posted: e.posted || "", title: e.title || "", fp: e.fp || "", ref: refOf(e) }),
+  save() { LS.set("boards", BD.all); clearTimeout(BD.t); BD.t = setTimeout(() => ghPut("phone-picks/boards.json", BD.all).catch(() => {}), 2500); },
+  async pull() { if (BD.pulled || !LS.get("tok", "")) return; BD.pulled = 1; try { const L = JSON.parse(await ghRaw("phone-picks/boards.json")), h = new Set(BD.all.map(b => b.id)), gone = new Set(LS.get("boardsGone", [])); const add = L.filter(b => !h.has(b.id) && !gone.has(b.id)); if (add.length) { BD.all = BD.all.concat(add).sort((a, b) => b.id - a.id); LS.set("boards", BD.all); if (LV.view === "Boards") renderLib(); } } catch (e) {} } };
+async function ghPut(path, obj) { const p = "contents/" + path, r = await gh(p), sha = r.ok ? (await r.json()).sha : undefined, b = new TextEncoder().encode(JSON.stringify(obj, null, 1)); let t = ""; for (let i = 0; i < b.length; i += 8192) t += String.fromCharCode(...b.subarray(i, i + 8192)); const w = await gh(p, { method: "PUT", body: JSON.stringify({ message: path.split("/").pop(), content: btoa(t), ...(sha ? { sha } : {}) }) }); if (!w.ok) throw new Error("GitHub " + w.status); }
+function boardList() { const C = $("lcov"); BD.pull(); $("linfo").textContent = BD.all.length ? `${BD.all.length} ${BD.all.length === 1 ? "board" : "boards"}` : ""; libCount(); if (!BD.all.length) { const p = document.createElement("p"); p.textContent = "No boards yet. Press + board and tap images, or press random."; C.append(p); return; } const s = document.createElement("section"); for (const b of BD.all) s.append(coverOf(b.name, b.items, b.items.length + " images", () => boardShow(b))); C.append(s); }
+function boardLay(b, S = 300, gap = 6) { const E = b.items, n = E.length, cols = b.cols || Math.max(1, Math.round(Math.sqrt(n * .75))), O = []; if (b.grid !== false) { E.forEach((e, i) => O.push([e, i % cols * (S + gap), Math.floor(i / cols) * (S + gap), S, S])); return { O, W: Math.min(n, cols) * (S + gap) - gap, H: Math.ceil(n / cols) * (S + gap) - gap }; }
+  const h = Array(cols).fill(0); for (const e of E) { const c = h.indexOf(Math.min(...h)), u = S / (e.ar || 1); O.push([e, c * (S + gap), h[c], S, u]); h[c] += u + gap; } return { O, W: Math.min(n, cols) * (S + gap) - gap, H: Math.max(...h) - gap }; }
+const bigOf = e => { const u = e.img || "", m = /cloudfront\.net\/(\d+)\/(original_[^?]+)/.exec(u); if (m) return "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key: m[1] + "/" + m[2], edits: { resize: { width: 1600, height: 1600, fit: "inside", withoutEnlargement: true }, toFormat: "jpeg", jpeg: { quality: 90 } } })); if (/iiif\.wellcome/.test(u)) return u.replace("/full/max/", "/full/!1600,1600/"); return u; };
+const smallOf = e => /media\.tumblr/.test(e.img) ? tumblrSmall(e) : stillOf(e);
+function boardShow(b) {
+  BD.cur = b; $("board").hidden = false; $("btitle").textContent = b.random && !BD.all.includes(b) ? `${b.items.length} random` : b.name; $("bshape").textContent = b.grid === false ? "squares" : "full shapes"; $("broll").hidden = !b.random; const mine = BD.all.includes(b); $("bkeep").hidden = mine; $("bdel").hidden = !mine;
+  if (BD.z) BD.z.stop(); let l = boardLay(b), re = 0; const relay = () => { if (re || b.grid !== false) return; re = setTimeout(() => { re = 0; if (BD.cur !== b) return; l = boardLay(b); BD.z.size(l.W, l.H); }, 150); };
+  const redraw = () => BD.z && BD.z.go(), paint = (g, v) => { for (const [e, x, y, w, h] of l.O) { if (x > v.x1 || x + w < v.x0 || y > v.y1 || y + h < v.y0) continue; g.fillStyle = "#151515"; g.fillRect(x, y, w, h); const big = v.px * w > 430 ? PIX.get(bigOf(e), redraw) : null, im = big || PIX.get(smallOf(e), redraw); if (im) { const ar = im.naturalWidth / im.naturalHeight; if (!e.ar || Math.abs(e.ar - ar) > .03) { e.ar = Math.round(ar * 1000) / 1000; relay(); } cropDraw(g, im, x, y, w, h); } if (b.keep && b.keep.has(e)) { g.strokeStyle = "#0f0"; g.lineWidth = 8; g.strokeRect(x + 4, y + 4, w - 8, h - 8); } } };
+  BD.z = zoomer($("bcan"), l.W, l.H, paint, (x, y) => { const o = l.O.find(o => x >= o[1] && x <= o[1] + o[3] && y >= o[2] && y <= o[2] + o[4]); if (!o) return; if (b.random && !BD.all.includes(b)) { b.keep.has(o[0]) ? b.keep.delete(o[0]) : b.keep.add(o[0]); BD.z.go(); toast(b.keep.size ? `${b.keep.size} kept · roll again swaps the rest` : "nothing kept"); } else toast(creditLine(o[0])); }, [62, 118]);
+}
+const mix = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function rndPick(n, not = []) { const h = new Set(not.map(e => key(e.img))), out = []; for (const e of mix(BD.from === "all" ? LB.lib : libPool())) { const k = key(e.img); if (h.has(k)) continue; h.add(k); out.push(BD.slim(e)); if (out.length >= n) break; } return out; }
+function rndSheet() { $("rnd").hidden = false; const set = v => { BD.n = Math.max(1, Math.min(200, Math.round(+v) || 1)); LS.set("rndN", BD.n); draw(); }, draw = () => { $("rbig").textContent = BD.n; if (+$("rsl").value !== BD.n) $("rsl").value = BD.n; $("rnums").querySelectorAll("button").forEach(b => b.classList.toggle("go", +b.textContent === BD.n)); }; const N = $("rnums"); if (!N.children.length) for (const n of [1, 3, 4, 6, 9, 12, 16, 20, 25, 30, 36, 49, 64, 81, 100, 150, 200]) { const b = document.createElement("button"); b.textContent = n; b.onclick = () => set(n); N.append(b); } $("rsl").oninput = () => set($("rsl").value); $("rless").onclick = () => set(BD.n - 1); $("rmore").onclick = () => set(BD.n + 1); draw();
+  const here = [LV.open || "", LV.col, $("lq").value.trim() && `“${$("lq").value.trim()}”`].filter(Boolean).join(" · "); BD.from = here ? "here" : "all"; const F = $("rfrom"); F.innerHTML = ""; for (const [k, t] of [["all", "my whole library"], ...(here ? [["here", here]] : [])]) { const b = document.createElement("button"); b.textContent = t; b.className = BD.from === k ? "go" : ""; b.onclick = () => { BD.from = k; F.querySelectorAll("button").forEach(x => x.classList.toggle("go", x === b)); }; F.append(b); } }
+$("lrnd").onclick = () => { if (LB.lib) rndSheet(); }; $("rno").onclick = () => { $("rnd").hidden = true; };
+$("rgo").onclick = () => { const L = rndPick(BD.n); $("rnd").hidden = true; if (!L.length) { toast("nothing to pick from"); return; } boardShow({ id: Date.now(), name: `Random ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`, items: L, random: true, keep: new Set() }); };
+$("broll").onclick = () => { const b = BD.cur, K = b.keep || (b.keep = new Set()), R = rndPick(b.items.length, b.items); const c = { ...b, id: Date.now(), items: b.items.map(e => K.has(e) ? e : R.pop() || e), keep: K }; boardShow(c); };
+$("lnew").onclick = () => { LB.making = true; LB.sel = []; if (LV.view === "Boards") { LV.view = "Newest"; renderLib(); } renderNums(); libCount(); if (LB.map) LB.map.go(); toast("tap the images you want, in any view"); };
+$("lboard").onclick = () => { const by = new Map(LB.lib.map(e => [refOf(e), e])), L = LB.sel.map(r => by.get(r)).filter(Boolean).map(BD.slim); if (!L.length) { toast("tap some images first"); return; } const b = { id: Date.now(), name: `Board ${BD.all.length + 1}`, items: L }; BD.all.unshift(b); BD.save(); LB.sel = []; LB.making = false; renderNums(); libCount(); boardShow(b); };
+$("bshape").onclick = () => { const b = BD.cur; b.grid = b.grid === false; if (BD.all.includes(b)) BD.save(); boardShow(b); };
+$("bkeep").onclick = () => { const b = BD.cur; delete b.keep; BD.all.unshift(b); BD.save(); boardShow(b); toast("kept in Boards"); };
+$("btitle").onclick = () => { const b = BD.cur; if (!BD.all.includes(b)) return; const n = prompt("Name this board", b.name); if (n && n.trim()) { b.name = n.trim().slice(0, 60); BD.save(); $("btitle").textContent = b.name; } };
+$("bdel").onclick = () => { const b = BD.cur; if (!confirm(`Delete “${b.name}”? The images stay in your library.`)) return; BD.all = BD.all.filter(x => x !== b); LS.set("boardsGone", [...LS.get("boardsGone", []), b.id].slice(-300)); BD.save(); boardClose(); };
+function boardClose() { if (BD.z) { BD.z.stop(); BD.z = null; } BD.cur = null; $("board").hidden = true; if (LV.view === "Boards") renderLib(); }
+$("bclose").onclick = boardClose;
+$("bpng").onclick = async () => {   // full-size pictures, one by one, drawn on one big page
+  const b = BD.cur, B = $("bpng"); if (BD.png) return; BD.png = 1; const old = B.textContent, l0 = boardLay(b), S0 = 300, k = Math.min(1500 / S0, 11000 / Math.max(l0.W, l0.H), Math.sqrt(48e6 / (l0.W * l0.H))); let done = 0, bad = 0;
+  try { const c = document.createElement("canvas"); c.width = Math.round(l0.W * k); c.height = Math.round(l0.H * k); const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = "high"; const Q = [...l0.O], tick = () => { B.textContent = `${done} of ${l0.O.length}`; }; tick();
+    const get = async u => { const r = await fetch(u, { mode: "cors", cache: "reload", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000) }); if (!r.ok) throw 0; const bl = await r.blob(); try { return await createImageBitmap(bl); } catch (e) { const o = URL.createObjectURL(bl), im = new Image(); im.src = o; await im.decode(); URL.revokeObjectURL(o); return im; } };
+    await Promise.all(Array.from({ length: 4 }, async () => { for (let o; (o = Q.shift());) { let im = null; for (const u of [bigOf(o[0]), smallOf(o[0]), o[0].thumb]) { if (!u) continue; try { im = await get(u); break; } catch (e) {} } if (im) { cropDraw(g, im, Math.round(o[1] * k), Math.round(o[2] * k), Math.round(o[3] * k), Math.round(o[4] * k)); if (im.close) im.close(); } else bad++; done++; tick(); } }));
+    B.textContent = "saving…"; const bl = await new Promise(r => c.toBlob(r, "image/png")); if (!bl) throw new Error("too big for this phone"); const a = document.createElement("a"); a.href = URL.createObjectURL(bl); a.download = (b.name || "board").replace(/[^\w -]+/g, "").trim().replace(/ +/g, "-").toLowerCase() + `-${c.width}x${c.height}.png`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); BD.last = { w: c.width, h: c.height, mb: bl.size / 1e6, bad }; toast(`saved ${c.width} × ${c.height} PNG${bad ? ` · ${bad} image${bad > 1 ? "s" : ""} didn't load` : ""}`); }
+  catch (e) { toast("couldn't save: " + (e.message || "error")); } B.textContent = old; BD.png = 0;
+};
+$("lnot").onclick = () => { const by = new Map(LB.lib.map(e => [refOf(e), e])), f = LV.open, K = LB.sel.map(r => (by.get(r) || {}).fp).filter(Boolean); LOOK.fix[f] = [...new Set([...(LOOK.fix[f] || []), ...K])]; LS.set("lookFix", LOOK.fix); ghPut("phone-picks/look-fixes.json", LOOK.fix).catch(() => {}); LB.sel = []; const y = $("lgrid").scrollTop; renderLib(); while (LB.i < LB.list.length && $("lgrid").scrollHeight < y + $("lgrid").clientHeight) libBuild(); $("lgrid").scrollTop = y; toast(`taken out of ${f}`); };
 
 // ---------- start: straight into the feed you used last (never an empty page) ----------
 setMode(LS.get("mode", "foryou") === "surprise" ? "surprise" : "foryou");
