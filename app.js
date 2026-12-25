@@ -225,12 +225,26 @@ const WHERE = { d: null, live: null,
   async fresh(sha) { const c = await LIBC.get("where"); if (sha && c && c.sha === sha) return; const d = JSON.parse(await ghRaw("phone-picks/boards-of.json")); d.sha = sha; this.d = d; await LIBC.set("where", d); },
   async of(it) { const L = this.d.of[it.fp]; if (L) return L.map(i => this.d.b[i]); if (!it.arenaId) return []; if (this.live[it.arenaId]) return this.live[it.arenaId];
     const B = (await boardsOf(it.arenaId)).filter(b => b.open && b.length > 5 && b.length < 15000).map(b => [b.slug, b.title, b.length]); this.live[it.arenaId] = B; clearTimeout(this.t); this.t = setTimeout(() => LIBC.set("whereLive", this.live), 1500); return B; } };
+// The ready-made stock (clip-fetch phone-picks/stock, made by pipeline/look/stock.py): images from the boards the library sits on, already looked at. Ranking all of it takes a moment, so a group starts at once.
+const STOCK = { S: [], n: 0, names: new Set(),
+  async load() { if (this.on || !LS.get("tok", "")) return this.on; return this.on = (async () => { let L; const C = await caches.open("lib1").catch(() => null);
+    try { const r = await gh("contents/phone-picks/stock"); L = r.ok ? (await r.json()).filter(f => /^s-\d+\.json$/.test(f.name)).map(f => f.name) : null; if (L) LS.set("stockL", L); } catch (e) {} L = L || LS.get("stockL", []); L.reverse(); this.of = L.length;   // shards never change once written: each is downloaded once
+    const go = async () => { for (let f; (f = L.shift());) { if (this.names.has(f)) continue; try { const k = "/__lib/stock/" + f; let r = C && await C.match(k); if (!r) { r = await gh("contents/phone-picks/stock/" + f, { headers: { Accept: "application/vnd.github.raw+json" } }); if (!r.ok) continue; if (C) await C.put(k, r.clone()).catch(() => {}); }
+      const d = await r.json(), b = atob(d.k), K = new Int8Array(b.length); for (let i = 0; i < b.length; i++) K[i] = b.charCodeAt(i); const N = new Float32Array(d.m.length); for (let i = 0; i < N.length; i++) { let q = 0; for (let j = i * D_, e = j + D_; j < e; j++) q += K[j] * K[j]; N[i] = 1 / Math.sqrt(q || 1); }
+      this.S.push({ K, N, m: d.m }); this.names.add(f); this.n += N.length; if (mode === "like" && LIKE.M.length) LIKE.more(this.S.length - 1); await sleep(0); } catch (e) {} } }; await Promise.all([go(), go(), go()]); if (!this.n) this.on = null; })(); },
+  // called while the wall sits idle and when lib opens, so the first tap finds everything in place
+  async warm() { this.load(); VEC.load().catch(() => {}); WHERE.load().catch(() => {}); try { if ((await (await caches.open("like")).keys()).some(k => k.url.endsWith("eye.onnx?eye2"))) EYE.open(); } catch (e) {} },
+  rank(M, bar, from = 0) { const out = []; for (let s = from; s < this.S.length; s++) { const { K, N } = this.S[s]; for (let i = 0; i < N.length; i++) { let b = -99; for (const m of M) { const v = m.v; let d = 0; for (let j = 0, o = i * D_; j < D_; j++, o++) d += K[o] * v[j]; d = d * N[i] - m.m; if (d > b) b = d; } if (b >= bar) out.push([b, s, i]); } } return out; },
+  vec(s, i) { return VEC.unit(this.S[s].K.subarray(i * D_, i * D_ + D_)); },
+  item(s, i) { const [id, f, ar, gif, title, url, st] = this.S[s].m[i], key = id + "/" + f; return arenaItem({ id, title, description: "", source: url ? { url, title: st } : null, image: { src: "https://d2w9rnfcy7mm78.cloudfront.net/" + key, content_type: gif ? "image/gif" : "", width: ar * 100, height: ar ? 100 : 0,
+    small: { src: "https://images.are.na/" + btoa(JSON.stringify({ bucket: "arena_images", key, edits: { resize: { width: 400, height: 400, fit: "inside", withoutEnlargement: true }, webp: { quality: 75 }, stripExif: true, jpeg: { quality: 75 }, rotate: null } })) } } }, "", ""); } };
 const EYE = { w: null, id: 0, wait: new Map(), busy: 0, state: "",
-  open() { if (this.w) return; try { this.w = new Worker("like/worker.js?v=" + BUILD, { type: "module" }); } catch (e) { this.state = "off"; return; } this.state = "loading";
-    this.w.onmessage = ({ data: m }) => { if (m.ready) { this.state = "on"; return; } if (m.fail) { this.why = m.fail; this.off(); return; } const o = this.wait.get(m.id); this.busy--; if (!o) return; o.got(m.i, m.z); if (!--o.n) { this.wait.delete(m.id); o.end(); } }; this.w.onerror = e => { this.why = e.message || "worker"; this.off(); }; },
+  open() { if (this.w) return; this.w = []; this.load = [0, 0]; this.state = "loading"; this.add(0); },   // the second one starts when the first has the files
+  add(n) { let w; try { w = new Worker("like/worker.js?v=" + BUILD, { type: "module" }); } catch (e) { if (!n) this.state = "off"; return; } this.w[n] = w;
+    w.onmessage = ({ data: m }) => { if (m.ready) { this.state = "on"; w.ok = 1; if (!n && (navigator.hardwareConcurrency || 4) >= 6) this.add(1); return; } if (m.fail) { this.why = m.fail; if (!n) this.off(); return; } const o = this.wait.get(m.id); this.busy--; this.load[n]--; if (!o) return; o.got(m.i, m.z); if (!--o.n) { this.wait.delete(m.id); o.end(); } }; w.onerror = e => { this.why = e.message || "worker"; if (!n) this.off(); }; },
   off() { this.state = "off"; for (const o of this.wait.values()) o.end(); this.wait.clear(); this.busy = 0; },
-  stop() { if (this.w) this.w.postMessage({ stop: this.id }); },
-  look(urls, got) { this.open(); if (this.state === "off" || !urls.length) return Promise.resolve(); return new Promise(end => { const id = ++this.id; this.busy += urls.length; this.wait.set(id, { n: urls.length, got, end }); this.w.postMessage({ id, urls }); }); } };
+  stop() { for (const w of this.w || []) w.postMessage({ stop: this.id }); },
+  look(urls, got) { this.open(); if (this.state === "off" || !urls.length) return Promise.resolve(); return new Promise(end => { const id = ++this.id; this.busy += urls.length; this.wait.set(id, { n: urls.length, got, end }); const two = this.w[1] && this.w[1].ok, P = two ? [[], []] : [[]]; urls.forEach((u, i) => { const n = two && this.load[1] < this.load[0] ? 1 : 0; this.load[n]++; P[n].push([u, i]); }); P.forEach((L, n) => { if (L.length) this.w[n].postMessage({ id, urls: L.map(x => x[0]), at: L.map(x => x[1]) }); }); }); } };
 const LIKE = { items: [], M: [], q: [], src: new Map(), no: [], name: "", n: 0,
   // a library entry, with where it came from worked out
   item(e) { const page = e.page || "", host = (/^https?:\/\/([a-z0-9-]+)\.tumblr\.com/i.exec(page) || /tumblr\.com\/(?:blog\/)?(?:view\/)?([a-z0-9-]+)\/\d+/i.exec(page) || [])[1], blog = host && !/^(www|media|\d+)$/.test(host) ? host.toLowerCase() : "";
@@ -239,14 +253,14 @@ const LIKE = { items: [], M: [], q: [], src: new Map(), no: [], name: "", n: 0,
   start(it) { this.go([it], ""); },
   fromLib(e) { this.go([this.item(e)], ""); },
   group(L, name) { this.go(L.map(e => this.item(e)), name); },
-  go(items, name) { EYE.stop(); EYE.open(); this.items = items; this.name = name; this.M = []; this.q = []; this.no = []; this.src = new Map(); this.finds = []; this.got = []; this.twins = 0; this.asked = 0; this.t0 = Date.now(); this.n = this.tested = this.passed = this.slack = this.dry = 0; const r = this.ready = this.prepare(items).catch(e => { this.err = String(e && e.stack || e); }); setMode("like"); return r; },
+  go(items, name) { EYE.stop(); EYE.open(); this.items = items; this.name = name; this.M = []; this.q = []; this.no = []; this.src = new Map(); this.finds = []; this.got = []; this.sq = []; this.ready_ = 0; this.old = this.old || new Set(LS.get("likeOld", [])); this.twins = 0; this.asked = 0; this.t0 = Date.now(); this.n = this.tested = this.passed = this.slack = this.dry = 0; const r = this.ready = this.prepare(items).catch(e => { this.err = String(e && e.stack || e); }); STOCK.load(); setMode("like"); clearInterval(this.tick); this.tick = setInterval(() => { if (mode !== "like") { clearInterval(this.tick); return; } this.mark(); this.live(); }, 900); return r; },
   async prepare(items) {
     const my = this.items, core = this.name && items.length > 90 ? items.slice(0, 90) : items; await Promise.all([VEC.load(), LOOK.cached(), WHERE.load()]); const Z = [], miss = [];   // a folder is in order of how well each fits: its first 90 say what it is
     await Promise.all(items.map(async it => { it.fp = it.fp || await fpOf(it.img); }));
     for (const it of core) { const z = VEC.pool.get(it.id) || it.z || VEC.lib.get(it.fp); if (z) Z.push(z); else miss.push(it); }
     const boards = this.boards(core);
     if (miss.length && (Z.length < 12 || miss.length > Z.length)) await EYE.look(shuffle([...miss]).slice(0, 40).map(it => /media\.tumblr/.test(it.img) ? tumblrSmall(it) : stillOf(it)), (i, z) => { if (z) Z.push(z); });   // not sorted yet: looked at now
-    if (my !== this.items) return; if (Z.length && VEC.pool.size) { this.learn(Z); this.rank(); } else this.q = items.flatMap(it => (POOL.by.get(it.id) || it).sim || []);
+    if (my !== this.items) return; if (Z.length && VEC.pool.size) { this.learn(Z); this.rank(); this.more(0); } else this.q = items.flatMap(it => (POOL.by.get(it.id) || it).sim || []);
     await Promise.race([boards, sleep(4000)]); if (my !== this.items) return; this.others(core); },
   // a mixed group is split into up to 3 kinds, each scored on its own
   split(Z, k) { if (k < 2) return [Z]; const mean = L => { const o = new Float32Array(D_); for (const z of L) for (let i = 0; i < D_; i++) o[i] += z[i]; return VEC.unit(o); }, all = mean(Z), P = [Z.reduce((a, z) => VEC.dot(z, all) > VEC.dot(a, all) ? z : a)];
@@ -284,17 +298,26 @@ const LIKE = { items: [], M: [], q: [], src: new Map(), no: [], name: "", n: 0,
   have(z) { for (const v of VEC.lib.values()) if (VEC.dot(z, v) > .95) return true; for (const v of this.got) if (VEC.dot(z, v) > .95) return true; return false; },   // the same picture posted again somewhere else: already yours, or already shown
   not(z) { return this.no.some(n => VEC.dot(z, n) > .6); },
   full: () => mode === "like" && (pending.length > 60 || document.body.offsetHeight - scrollY > innerHeight * 9),   // enough ready below: rest until he scrolls
-  // from the feed: a group that has boards waits for 12 pictures from those (or 14 seconds), so the first screen is the good stuff. For a single picture the clearly right ones come at once
-  next() { const out = [], B = EYE.state !== "off" && [...this.src.values()].some(s => s.k === "board"), big = this.items.length > 5, wait = B && this.passed < 12 && Date.now() - this.t0 < (big ? 14000 : 6000); while (this.q.length && out.length < 14) { const k = this.q[0], s = this.pz.get ? this.pz.get(k) : 9; if (wait && (big || s < this.hi + 1.5)) break; this.q.shift(); const x = POOL.by.get(k), z = VEC.pool.get(k); if (x && !(z && this.not(z))) out.push({ ...POOL.norm(x), _s: s - (big && B ? 1.6 : .8) }); } return out; },
-  async plan() { await this.ready; const P = [["like", "x"]]; this.n++; if (EYE.state === "off" || !this.M.length || EYE.busy > 130) return P;
-    const f = this.finds.find(f => !f.on); if (f && this.n > 1 && this.n % 2 === 0) { f.on = 1; arenaSearch(f.t).then(L => L.filter(b => b.length < 6000).slice(0, 6).forEach((b, i) => { AR.len[b.slug] = b.length; this.put("board", b.slug, .3 - i * .02, { anywhere: true, many: 40 }, { len: b.length }); })).catch(() => { f.on = 0; }); }
-    const val = s => (s.p + 5 * s.pr) / (s.n + 5) * (.85 + Math.random() * .3), S = [...this.src.values()].filter(s => !s.on && !(s.out > 1) && !(s.n >= 30 && s.p / s.n < .05)).map(s => [val(s), s]).sort((a, b) => b[0] - a[0]).map(x => x[1]), B = S.filter(s => s.k === "board"), O = S.filter(s => s.k !== "board"), pick = B.slice(0, 4).concat(O.slice(0, B.length > 3 ? (this.n % 3 === 0 ? 1 : 0) : 5 - Math.min(3, B.length)));
-    for (const s of pick) { s.on = 1; setTimeout(() => { s.on = 0; }, 8000); P.push([s.k, s.q, s.o]); } return P; },
+  // ready ones: the stock and the feed together, best first. What he already saw in an earlier look comes after everything new
+  more(from) { const L = STOCK.rank(this.M, this.lo, from); for (const x of L) if (this.old.has(STOCK.S[x[1]].m[x[2]][0])) x[0] -= 6; this.sq = this.sq.concat(L).sort((a, b) => b[0] - a[0]); },
+  next() { const out = [], big = this.items.length > 5, B = EYE.state !== "off" && [...this.src.values()].some(s => s.k === "board"), empty = !this.sq.length && this.passed < 12, wait = B && empty && Date.now() - this.t0 < (big ? 14000 : 6000), cut = big && (B || this.sq.length) ? 1.6 : .8;
+    while (out.length < 24) { const a = this.sq[0], k = this.q[0], s = k === undefined ? -99 : (this.pz.get ? this.pz.get(k) : 9) - cut; if (a && a[0] >= s) { if (a[0] < this.lo + .5 && EYE.state !== "off" && this.M.length) { if (out.length > 7) break; }   // the weaker end of the stock comes in small helpings, so fresh finds get in between
+        this.sq.shift(); const z = STOCK.vec(a[1], a[2]); if (this.not(z) || this.have(z)) continue; this.got.push(z); const it = STOCK.item(a[1], a[2]); if (!it) continue; it.z = z; it._s = a[0]; out.push(it); this.ready_++; continue; }
+      if (k === undefined || (wait && (big || s + cut < this.hi + 1.5))) break; this.q.shift(); const x = POOL.by.get(k), z = VEC.pool.get(k); if (x && !(z && this.not(z))) out.push({ ...POOL.norm(x), _s: s }); } return out; },
+  plan() { return this.ready.then(() => [["like", "x"]]); },
+  mark() { let ch = 0; for (const d of document.querySelectorAll(".it[data-arena]:not([data-sn])")) if (d.getBoundingClientRect().top < innerHeight) { d.dataset.sn = 1; const id = +d.dataset.arena; if (id && !this.old.has(id)) { this.old.add(id); ch = 1; } } if (ch) { const L = [...this.old].slice(-8000); LS.set("likeOld", L); } },
+  // live search, always running underneath while he looks: stops only when plenty is waiting
+  live() { if (EYE.state === "off" || !this.M.length || EYE.busy > 90 || pending.length > 160 || document.hidden) return; this.n++; const my = runId;
+    const f = this.finds.find(f => !f.on); if (f && this.n > 3 && this.n % 3 === 0) { f.on = 1; arenaSearch(f.t).then(L => L.filter(b => b.length < 6000).slice(0, 6).forEach((b, i) => { AR.len[b.slug] = b.length; this.put("board", b.slug, .3 - i * .02, { anywhere: true, many: 40 }, { len: b.length }); })).catch(() => { f.on = 0; }); }
+    const val = s => (s.p + 5 * s.pr) / (s.n + 5) * (.85 + Math.random() * .3), S = [...this.src.values()].filter(s => !s.on && !(s.out > 1) && !(s.n >= 30 && s.p / s.n < .05)).map(s => [val(s), s]).sort((a, b) => b[0] - a[0]).map(x => x[1]), B = S.filter(s => s.k === "board"), O = S.filter(s => s.k !== "board"), pick = B.slice(0, 3).concat(O.slice(0, B.length > 2 ? (this.n % 4 === 0 ? 1 : 0) : 4 - B.length));
+    for (const s of pick) { const k = s.k, id = k + "|" + s.q, src = S_(k); if (!src || (rest[src.label] || 0) > Date.now()) continue; s.on = 1; setTimeout(() => { s.on = 0; }, 7000); s.pg = (s.pg || 0) + 1;
+      src.fetch(s.q, s.pg, s.o).then(L => { if (my !== runId || mode !== "like") return; if (!L || !L.length) { s.out = (s.out || 0) + 1; return; } this.check(L.filter(x => !gifOnly || x.gif), k, s.q, s.o, my); }).catch(() => { rest[src.label] = Date.now() + 5000; }); } },
   async check(L, k, q, o, my) { const s = this.src.get(k + "|" + q) || {}; L = L.filter(it => { const u = key(it.img); return !seenNow.has(u) && !known.has(u) && !hidden.has(u) && !this.seen(u); }).slice(0, 40); if (!L.length) { s.out = (s.out || 0) + 1; s.on = 0; return; }
     await EYE.look(L.map(it => it.thumb || it.img), (i, z) => { if (my !== runId || mode !== "like") return; s.on = 0; if (!z) return; this.tested++; if (!seenNow.size) $("status").textContent = say(); s.n++; if (++this.dry > (this.passed < 30 ? 50 : 120) && this.slack < .8) { this.slack += .2; this.dry = 0; }   // nothing for a long while: a little less strict
-      const v = this.z(this.M, z), bar = (k === "board" ? this.lo : this.hi) - this.slack; if (v < bar || this.not(z)) return; this.dry = 0; s.p++; if (this.have(z)) { this.twins++; return; } this.got.push(z); this.passed++; const it = L[i]; it.z = z; it._s = v; if (add([it])) { loadMore.dry = 0; $("status").textContent = say(); }
+      const v = this.z(this.M, z), bar = (k === "board" ? this.lo : this.hi) - this.slack; if (this.old.has(+L[i].arenaId)) { s.p++; return; } if (v < bar || this.not(z)) return; this.dry = 0; s.p++; if (this.have(z)) { this.twins++; return; } this.got.push(z); this.passed++; const it = L[i]; it.z = z; it._s = v; if (add([it])) { loadMore.dry = 0; $("status").textContent = say(); }
       if (v > this.hi + .5) { this.from(it, .15); if (it.arenaId && this.asked < 12 && Date.now() - (this.askAt || 0) > 4000) { this.asked++; this.askAt = Date.now(); boardsOf(it.arenaId).then(B => { for (const b of B) if (b.open && b.length > 5 && b.length < 1500) { AR.len[b.slug] = b.length; this.put("board", b.slug, .1 + 6 / (b.length + 60), { anywhere: true, many: 40 }, { len: b.length }); } }).catch(() => {}); } } }); },
   seen(u) { const S = this.src.seen || (this.src.seen = new Set()); if (S.has(u)) return true; S.add(u); return false; } };
+const S_ = k => S[k];
 S.wellcomeLike = { label: "Wellcome", async fetch(id, p) { if (p > 1 || !id) return []; const j = await (await jget(`https://api.wellcomecollection.org/catalogue/v2/images/${id}?include=withSimilarFeatures`)).json(); return (j.withSimilarFeatures || []).map(x => S.wellcome.item(x, "")); } };
 S.archiveItem = { label: "Internet Archive", fetch: (id, p) => p > 1 || !id ? [] : S.archive.files(id, "", "", "", 40) };
 
@@ -383,7 +406,7 @@ const gifSrc = b => (b.image.original.file_size || 0) > 4e6 ? arenaSmallGif(b.im
 //   and swapped in only once it has fully arrived (the still frame stays until then: never a blank or half-drawn tile)
 // - only tiles on or near the screen animate (max 30), the rest go back to their still frame (phones freeze GIFs when too many play)
 const GP = { max: 24, on: new Set(), vis: new Set(), ok: 0, fail: 0, err: "", vid: 0 };
-const BUILD = "1798227012";
+const BUILD = "1798240013";
 let GIFV = {}; fetch("gifv/index.json", { cache: "no-store" }).then(r => r.ok ? r.json() : {}).then(j => { GIFV = j || {}; }).catch(() => {});
 const arenaIdOf = u => (/cloudfront\.net\/(\d+)\//.exec(u || "") || [])[1];
 if (/debug/.test(location.search)) setInterval(() => { let el = document.getElementById("gifdbg"); if (!el) { el = document.createElement("div"); el.id = "gifdbg"; document.body.append(el); }
@@ -529,7 +552,7 @@ async function loadMoreInner(my) {
   if (gifOnly) plan = plan.filter(([k]) => /^(pool|arena|board|tumblr|like|archive|archiveItem)$/.test(k));
   plan = plan.filter(([k, q]) => !exhausted[k + "|" + q] && !((rest[S[k].label] || 0) > Date.now())); let got = 0; const bad = new Set();
   const jobs = plan.map(async ([k, q, o]) => { const id = k + "|" + q + (o && o.tag ? "#" + o.tag : ""), s = S[k]; s.page = s.page || {}; const p = (o && o.page) || (s.page[id] = (s.page[id] || 0) + 1);
-    try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif); if (mode === "like" && k !== "like") { LIKE.check(L, k, q, o, my); return; }
+    try { let L = await s.fetch(q, p, o); if (my !== runId) return; if (L && !L.length && !o && k !== "pool") exhausted[k + "|" + q] = true; L = (L || []).filter(x => !gifOnly || x.gif); 
       if (k !== "pool" && k !== "like" && mode !== "search") L = shuffle(L).slice(0, mode === "foryou" && k === "tumblr" ? 4 : mode === "surprise" ? 6 : 12); if (mode === "search") learnTags(L.filter(x => x.src === "Flickr")); got += add(L); $("status").textContent = say(); }
     catch (e) { bad.add(s.label); rest[s.label] = Date.now() + (s.label === "Tumblr" ? 4000 : 15000); } });
   await Promise.race([Promise.all(jobs), sleep(7000)]); if (my !== runId) return;
@@ -538,7 +561,7 @@ async function loadMoreInner(my) {
   if (!over && !got) { loadMore.dry = (loadMore.dry || 0) + 1; if (LIKE.full()) return; if (loadMore.dry < 40) setTimeout(() => my === runId && loadMore(), Math.min(8000, 600 * loadMore.dry)); else $("more").textContent = navigator.onLine ? "nothing new right now, scroll to try again" : "you're offline"; } else loadMore.dry = 0;
   if (document.body.offsetHeight < innerHeight * 2.5 && got) setTimeout(() => my === runId && loadMore(), 400);
 }
-const say = () => ({ foryou: "for you", surprise: "surprise", like: LIKE.items.length > 1 ? `more like ${LIKE.name || "your group"} (${LIKE.items.length})` : "more like the one you tapped", search: currentQueries().join(", ") })[mode] + (mode === "like" && !seenNow.size ? EYE.state === "loading" ? " · getting ready (first time: 45 MB)…" : ` · checked ${LIKE.tested || 0}…` : ` · ${seenNow.size} images`);
+const say = () => ({ foryou: "for you", surprise: "surprise", like: LIKE.items.length > 1 ? `≈ ${LIKE.name || `your ${LIKE.items.length}`}` : "≈ the one you tapped", search: currentQueries().join(", ") })[mode] + (mode === "like" && !seenNow.size ? EYE.state === "loading" ? " · getting ready (first time: 45 MB)…" : ` · looking…` : ` · ${seenNow.size} images`);
 function restart() { runId++; exhausted = {}; SRCH.n = {}; loadMore.dry = 0; for (const s of Object.values(S)) s.page = {}; for (const b of Object.values(AR.buf)) { b.page = 0; b.end = false; b.items = []; b.mir = false; } flickrTags = new Map(); tagPeople = new Map(); arenaBoards = []; resetWall(); scrollTo(0, 0); renderChips(); loadMore(); }
 function setMode(m) { mode = m; $("fy").classList.toggle("on", m === "foryou"); $("sur").classList.toggle("on", m === "surprise"); if (m !== "search") { $("q").value = ""; if (m !== "like") LS.set("mode", m); } $("q").placeholder = "search everything"; restart(); }
 function search() { if (!currentQueries().length) return; LS.set("lastQ", $("q").value); $("q").blur(); setMode("search"); }
@@ -795,7 +818,9 @@ function libUse(x) {   // picks still on this phone (not synced yet) come first
   LB.sig = x.sig; LB.waiting = x.waiting + mine.length; LB.next = null; LB.nq = queue.length;
   LB.lib = mine.map(e => ({ ...e, keywords: e.q, added: e.t, folder: "waiting", file: e.img, waiting: true })).reverse().concat(x.lib.filter(e => !h.has(key(e.img))));
 }
+setTimeout(() => STOCK.load(), 6000);
 async function openLib() {
+  STOCK.warm();
   if (!LS.get("tok", "")) { $("set").classList.add("on"); $("setmsg").textContent = "add your GitHub key first (the library tab reads your library)"; return; }
   $("libv").classList.add("on"); ORD.soon();
   if (LB.lib && LB.top !== undefined) { $("lgrid").scrollTop = LB.top; LB.top = undefined; return; }   // back from "more like this": same place
@@ -925,7 +950,7 @@ function renderNums() { $("lgrid").querySelectorAll("div").forEach(d => { const 
 $("libBtn").onclick = openLib; $("lclose").onclick = () => { $("libv").classList.remove("on"); ORD.soon(); };
 $("lclear").onclick = () => { LB.sel = []; LB.making = false; renderNums(); libCount(); if (LB.map) LB.map.go(); };
 // more like a whole group: what you picked, the open folder / search, or a board
-function likeGroup(L, name) { if (!L.length) return; if ($("libv").classList.contains("on")) { LB.top = $("lgrid").scrollTop; $("libv").classList.remove("on"); } toast(`finding more like ${L.length === 1 ? "it" : `these ${L.length}`}…`); LIKE.group(L, name); }
+function likeGroup(L, name) { if (!L.length) return; if ($("libv").classList.contains("on")) { LB.top = $("lgrid").scrollTop; $("libv").classList.remove("on"); } if (!STOCK.n) toast("finding more like " + (L.length === 1 ? "it…" : "these…")); LIKE.group(L, name); }
 $("lmore").onclick = () => { const by = new Map(LB.lib.map(e => [refOf(e), e])), L = LB.sel.map(r => by.get(r)).filter(Boolean); likeGroup(L, ""); };
 $("llike").onclick = () => likeGroup(libPool(), [LV.open, LV.col, $("lq").value.trim() && `“${$("lq").value.trim()}”`].filter(Boolean).join(" · "));
 $("lcopy").onclick = async () => {

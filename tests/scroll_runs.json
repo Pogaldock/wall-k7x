@@ -1,0 +1,1 @@
+[["sigil", "(()=>{LV.view='Theme';LV.open='Cyber sigils & tribal';LV.col='';let L=libPool().slice(0,999);document.getElementById('libv').classList.remove('on');likeGroup(L,'Cyber sigils & tribal')})()"], ["one", "(()=>{LV.view='Vibe';LV.open='Eerie';LV.col='';let L=libPool().slice(3,4);document.getElementById('libv').classList.remove('on');likeGroup(L,'')})()"]]
